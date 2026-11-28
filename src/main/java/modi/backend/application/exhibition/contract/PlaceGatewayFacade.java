@@ -52,4 +52,12 @@ public class PlaceGatewayFacade implements PlaceRegistrar, PlaceHoursGateway {
 			LocalDateTime now) {
 		exhibitionPlaceRepository.applyHours(exhibitionPlaceId, formatted, status, vendor, now);
 	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public boolean hasHours(String placeName) {
+		return exhibitionPlaceRepository.findByPlaceKey(PlaceKey.of(placeName))
+				.flatMap(place -> exhibitionPlaceRepository.findHours(place.getId()))
+				.isPresent();
+	}
 }

@@ -36,9 +36,58 @@ spring:
       host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
       password: ${SPRING_DATA_REDIS_PASSWORD:}
-      # Lettuce 명령 응답 상한. 스트림 컨슈머의 XREADGROUP BLOCK(app.ingestion.v2.poll-timeout-ms, 2000ms)보다 반드시 커야 한다.
+      # Lettuce 명령 응답 상한. 스트림 컨슈머의 XREADGROUP BLOCK 시간보다 반드시 커야 한다.
       # 같으면 유휴 폴링마다 RedisCommandTimeoutException 이 나서 구독당 2초에 한 번 WARN 이 찍힌다(유휴 45초에 37회 실측).
       timeout: 5s
+
+# 새 수집 경로 워커의 외부 API 호출 보호(수집 구조 글 11, 12번). Retry가 바깥, 회로가 안쪽이라 재시도 한 번 한 번이 회로에 집계된다.
+#   configs.default는 두지 않는다. Retry는 이름 있는 설정에도 configs.default를 바탕으로 깔아 물려받으므로, 인스턴스마다 값이
+#   이 블록에 적힌 그대로가 되게 한다. 재시도와 회로 집계 대상은 ExternalApiFailures의 판정 하나로 정한다.
+resilience4j:
+  retry:
+    configs:
+      # 처음 1번과 재시도 2번, 대기 1초와 2초(무작위 ±50%). 연결 실패, 타임아웃, 5xx, 본문 읽기 중 통신 오류만 다시 부른다
+      #   (호출 제한, 한도 초과 결과코드, 4xx, 해석 실패는 다시 부르지 않는다)
+      workerCall:
+        max-attempts: 3
+        wait-duration: 1s
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        enable-randomized-wait: true
+        retry-exception-predicate: modi.backend.ingestion.infra.external.ExternalApiFailures$ServerFailure
+    instances:
+      detailApi: {base-config: workerCall}
+      genreAi: {base-config: workerCall}
+  circuitbreaker:
+    configs:
+      # Breaker B(서버 장애). 호출 제한과 그 밖의 4xx, 해석 실패, 일시 실패는 세지 않는다
+      serverFailure:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        slow-call-duration-threshold: 8s
+        slow-call-rate-threshold: 50
+        wait-duration-in-open-state: 60s
+        permitted-number-of-calls-in-half-open-state: 3
+        max-wait-duration-in-half-open-state: 0
+        automatic-transition-from-open-to-half-open-enabled: false
+        record-failure-predicate: modi.backend.ingestion.infra.external.ExternalApiFailures$ServerFailure
+        ignore-exception-predicate: modi.backend.ingestion.infra.external.ExternalApiFailures$NotServerFailure
+      # Breaker A(호출 제한, 장르 전용). 429를 한 번 받으면 바로 열고, Gemini의 분 단위 한도가 다시 차는 60초 뒤에 한 건만 보내 본다
+      rateLimit:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 1
+        minimum-number-of-calls: 1
+        wait-duration-in-open-state: 60s
+        permitted-number-of-calls-in-half-open-state: 1
+        automatic-transition-from-open-to-half-open-enabled: false
+        record-failure-predicate: modi.backend.ingestion.infra.external.ExternalApiFailures$RateLimited
+        ignore-exception-predicate: modi.backend.ingestion.infra.external.ExternalApiFailures$NotRateLimited
+    instances:
+      detailApi: {base-config: serverFailure}
+      genreAi: {base-config: serverFailure}
+      genreAiRateLimit: {base-config: rateLimit}
 
 management:
   endpoints:
@@ -60,10 +109,6 @@ management:
       # (기본은 summary라 _bucket이 없어 percentile 계산 불가) 버킷 상·하한을 두어 카디널리티를 억제한다.
       percentiles-histogram:
         "[http.server.requests]": true
-        # 수집 파이프라인 지연 셋 - p95 를 PromQL 로 내려면 버킷이 있어야 한다(05 실험이 이 값을 개선율의 근거로 쓴다).
-        "[ingestion.event.completion]": true
-        "[ingestion.consume]": true
-        "[ingestion.outbox.dispatch.latency]": true
       minimum-expected-value:
         "[http.server.requests]": 5ms
       maximum-expected-value:
@@ -122,7 +167,7 @@ app:
 
   # 전시 목록 수집 "요청 정책" — 무엇을 얼마나 가져올지. 접속 설정(public-data.culture)과 갈라 둔다:
   # 인프라는 외부와 맞닿아 대신 가져다주는 계층이지 수집 범위를 정하는 계층이 아니라, 이 값들은
-  # CatalogSynchronizer가 읽어 CatalogFetchCriteria로 어댑터에 내려보낸다.
+  # 수집 목록 어댑터(CultureCatalogAdapter)가 읽어 CatalogFetchCriteria로 문화정보원 클라이언트에 내려보낸다.
   ingestion:
     exhibition-catalog:
       realm: EXHIBITION       # 수집 분야(도메인 개념) — 원천 코드 D000으로의 번역은 어댑터가 한다
@@ -130,104 +175,51 @@ app:
       sort-order: REGISTRATION_DESC          # 정렬(필수, 원천 sortStdr=8) — 최근 등록분이 먼저(신규 등록 포착이 수집 목표)
       page-size: 100          # 1회 호출당 행 수(원천 numOfrows) — 결과가 아니라 호출 횟수를 좌우
       max-items: 500          # 한 실행 수집 상한(폭주 방지) — 실측 원천 266건
-
-    # 수집 파이프라인 V2(modi.backend.ingestionv2) — V1과 병행. 배달 계층은 Redis Streams 위에 선다.
-    # 대기열 개수는 코드(IngestionStream)이고 컨슈머 수만 여기 있다 — 전자는 설계 판단, 후자는 운영 판단.
-    v2:
-      # 슬라이스 스위치. 꺼지면 컨슈머 그룹 생성·구독·스케줄러가 전부 미등록.
-      enabled: ${INGESTION_V2_ENABLED:false}
-      # 비동기 배달 스위치. 끄면 리스너 컨테이너와 스케줄러 넷만 내려가고 그룹 생성은 그대로 돈다
-      #   → 통합테스트가 enabled=true로 그룹을 얻은 채 발송기·소비기를 직접 한 틱씩 민다(대기 없는 결정성).
-      auto-delivery: ${INGESTION_V2_AUTO_DELIVERY:true}
-      # 컨슈머 그룹 이름. 네 스트림이 같은 이름을 공유한다.
-      consumer-group: ingestion-v2
-      # 비우면 호스트명. 인스턴스마다 달라야 미처리 목록이 구분된다.
-      consumer-name: ${INGESTION_CONSUMER_NAME:}
-      # 스트림별 컨슈머 수. 외부 호출 스트림은 두껍게, 내부 처리 스트림은 얇게.
-      external-stream-consumers: 2
-      db-stream-consumers: 1
-      # 블로킹 조회 대기 시간. 이 시간 안에 항목이 없으면 한 번 반환하고 곧바로 다시 대기한다.
-      poll-timeout-ms: 2000
-      read-batch-size: 10
-      # 아웃박스 발송 폴백 틱의 간격(fixedDelay). 정상 경로는 커밋 직후 깨우기(dispatch-wake-enabled)가 맡으므로
-      #   이 값은 "깨우기가 놓친 행이 기다리는 최대 시간"이다. 1초 폴링은 유휴 상태에서 하루 172,800회(2대) DB 를 두드렸다(05 실험).
-      dispatch-interval-ms: ${INGESTION_DISPATCH_INTERVAL_MS:60000}
-      # 아웃박스 발송 한 틱이 집는 행 수. 0 = 상한 없음(미발행 행 전부를 한 번에 집는다).
-      dispatch-batch-size: ${INGESTION_DISPATCH_BATCH_SIZE:100}
-      # 한 틱이 배치를 소진할 때까지 반복할지. 반복 상한은 순환 발행 방어용이다.
-      dispatch-drain: ${INGESTION_DISPATCH_DRAIN:true}
-      dispatch-drain-max-batches: ${INGESTION_DISPATCH_DRAIN_MAX_BATCHES:100000}
-      # 발송 틱을 인스턴스 한 대만 돌릴지. 행 마커가 중복은 이미 막지만, 두 대가 같은 머리 행을 읽고 한쪽이 버리는
-      #   읽기 낭비(push-2 런 27,000행)와 유휴 빈 조회는 마커로 막지 못한다 - 그 둘을 없애는 스위치다. false 는 부하 실험 before 용.
-      dispatch-leader-lock: ${INGESTION_DISPATCH_LEADER_LOCK:true}
-      # 발송 리더 락 TTL. 정상 종료는 해제하므로 강제 종료 때만 이 시간만큼 폴백 발송이 멈춘다. 한 틱(소진 루프 포함)이 이 값을
-      #   넘으면 다른 인스턴스가 겹쳐 들어올 수 있는데 그때는 행 마커가 중복을 막는다.
-      dispatch-lock-ttl-ms: ${INGESTION_DISPATCH_LOCK_TTL_MS:30000}
-      # 도메인 커밋 직후 발송을 깨울지. 끄면 폴백 틱만 남아 발송 지연이 dispatch-interval-ms 까지 늘어난다.
-      dispatch-wake-enabled: ${INGESTION_DISPATCH_WAKE:true}
-      # 미발행 행 선점 방식. 운영 값은 SKIP_LOCKED + MASTER다.
-      #   SKIP_LOCKED  상태의 권위자인 MySQL이 행 소유권도 판정 → 동시 발송기는 잠긴 행을 기다리지 않고 다른 행을 집음
-      #   NONE·PESSIMISTIC·REDIS_MARKER는 부하 실험 비교용이다. REDIS_MARKER는 행마다 Redis SET NX PX가 추가된다.
-      claim-strategy: ${INGESTION_CLAIM_STRATEGY:SKIP_LOCKED}
-      # 미발행 행 조회를 어디서 할지. 표시(UPDATE)는 언제나 원본이 한다.
-      #   REPLICA 는 부하 실험 비교용 - 조회만 복제본으로 가는 비원자 구성이라 복제 지연이 곧 중복이 된다.
-      outbox-read: ${INGESTION_OUTBOX_READ:MASTER}
-      # 비교 실험용 Redis 행 마커 TTL. 운영 기본 SKIP_LOCKED에서는 사용하지 않는다.
-      marker-ttl-ms: ${INGESTION_MARKER_TTL_MS:300000}
-      # 잡 단위 락 TTL(회수·정리·트리밍). 잡 최대 실행 시간보다 넉넉해야 도는 도중에 다른 인스턴스가 끼어들지 않는다.
-      job-lock-ttl-ms: ${INGESTION_JOB_LOCK_TTL_MS:300000}
-      # 수집 회차 실행권 lease. 프로세스가 실패 상태를 남기지 못하고 종료돼도 이 시간이 지나면 같은 날짜를 재선점한다.
-      # 최대 목록 조회·건별 확정 시간보다 길게 두고, 01시 실행 장애를 13시 안전 실행이 회수할 수 있게 한다.
-      collect-lease-ms: ${INGESTION_COLLECT_LEASE_MS:1800000}
-      # 컨슈머만 끄는 스위치. 끄면 구독 컨테이너만 내려가고 발송 스케줄러는 계속 돈다.
-      consume-enabled: ${INGESTION_CONSUME_ENABLED:true}
-      # 대기열에서 꺼낸 이벤트를 무엇이 처리할지. 운영 값은 REAL 하나다.
-      #   REAL  도메인 핸들러 여섯이 등록된다.
-      #   STUB  도메인 핸들러를 통째로 내리고 지연만 흉내내는 빈 하나를 대신 등록한다. 부하 실험 비교용 값이라
-      #         운영에서 고르지 말 것 - 고르면 이벤트가 아무 일도 하지 않은 채 확인 처리된다.
-      consume-handler: ${INGESTION_CONSUME_HANDLER:REAL}
-      # 스텁 한 건이 머무는 시간. REAL 에서는 쓰이지 않는다.
-      stub-latency-ms: ${INGESTION_STUB_LATENCY_MS:0}
-      # 미발행 행 수 계기. 스크레이프마다 COUNT 질의가 나가므로 DB 부하 자체를 재는 실험에서는 끈다.
-      outbox-pending-gauge-enabled: ${INGESTION_OUTBOX_PENDING_GAUGE:true}
-      # 방치 판정 기준. 마지막 전달 이후 이 시간이 지나면 회수 대상 — 지수 백오프의 base 이기도 하다.
-      reclaim-idle-seconds: ${INGESTION_RECLAIM_IDLE_SECONDS:60}
-      # 회수 잡의 실행 간격(fixedDelay). PendingReclaimScheduler 가 직접 읽는 값이라 IngestionProperties 에는 없다.
-      reclaim-interval-ms: ${INGESTION_RECLAIM_INTERVAL_MS:30000}
-      # 지수로 늘어난 대기의 상한. 낫지 않는 실패가 무한정 멀어지지 않게 여기서 멈춘다.
-      reclaim-max-idle-seconds: 600
-      # 회수 대기 방식. NONE=고정 간격 / EXPONENTIAL=base x 2^(전달횟수-1), 상한까지.
-      reclaim-backoff: EXPONENTIAL
-      # 지터. NONE=없음 / FULL=0과 계산된 지연 사이에서 고른다(단 base 아래로는 내려가지 않는다).
-      #   같은 시각에 실패한 항목들이 같은 시각에 한꺼번에 되돌아오는 것을 흩는다.
-      reclaim-jitter: FULL
-      # 회수 한 틱이 미처리 목록에서 읽어 보는 항목 수(XPENDING count).
-      reclaim-batch-size: 100
-      # 스트림 길이 상한. 트리밍이 이 길이로 잘라낸다(처리 확인은 스트림에서 항목을 지우지 않는다).
-      stream-max-length: ${INGESTION_STREAM_MAX_LENGTH:100000}
-      # 재시도 상한(최초 1회 + 재시도 2회). 도메인의 소비 재시도와 아웃박스 발행 재시도(FAILED 판정)가 같은 값을 쓴다.
-      max-attempts: 3
-      # 발행 완료(SENT) 기록의 보존 일수와 정리 배치 크기. 기준 시각은 적재 시각이다.
-      retention-days: 7
-      cleanup-batch-size: 500
-      # stable eventId의 소비 완료를 subscriber별로 기억하는 Inbox. 외부 API 호출은 트랜잭션 밖이라
-      # 처리 시간이 lease보다 길면 중복 진입할 수 있으므로 실제 최장 응답시간보다 넉넉히 둔다.
-      inbox-lease-ms: ${INGESTION_INBOX_LEASE_MS:600000}
-      # Inbox는 무한 멱등 키 저장소가 아니다. 재전달 가능 기간보다 긴 30일만 종결 상태를 보존한다.
-      inbox-retention-days: ${INGESTION_INBOX_RETENTION_DAYS:30}
-      inbox-cleanup-batch-size: ${INGESTION_INBOX_CLEANUP_BATCH_SIZE:500}
-      inbox-cleanup-max-batches: ${INGESTION_INBOX_CLEANUP_MAX_BATCHES:20}
-      # 아래 셋은 수집 도메인이 소유하는 값이다. IngestionProperties 는 바인딩하지 않는다.
-      # 회차 트리거는 새벽 1시와 12시간 뒤인 13시. 회차 키가 날짜 하나라 13시 기상은 대개 선점에 실패하고 끝나는데,
-      # 그것이 낭비가 아니라 1시에 인스턴스가 재시작 중이라 못 깨어난 날을 메우는 안전장치다.
-      # JVM 기본 타임존을 KST로 고정해 두었으므로 cron 에 zone 을 따로 적지 않는다(코어 스케줄러와 같은 관례).
-      collect-cron: '${INGESTION_COLLECT_CRON:0 0 1,13 * * *}'
-      # 트리밍·정리 시각. 값이 '-' 면 그 잡만 등록되지 않는다(스프링 @Scheduled 의 비활성 표기).
-      trim-cron: '${INGESTION_TRIM_CRON:0 10 * * * *}'
-      cleanup-cron: '${INGESTION_CLEANUP_CRON:0 0 3 * * *}'
-      catalog:
-        page-size: 100
-        max-items: 500
+    # 수집 오케스트레이션(상세 → 장르와 영업시간 → 정규화 및 저장). outbox, 릴레이, Redis Streams(collect.*)로 단계를 지시하고 결과를 받는다.
+    messaging:
+      # 비상 정지 스위치. 끄면 릴레이, 소비 루프(넘겨받기, 재지시, DLQ 보관 포함), 목록 수집 스케줄러가 모두 뜨지 않는다.
+      #   운영과 로컬은 켜고(로컬은 공급자가 mock이고 로컬 시드 모드라 목록 수집은 건너뛴다), 테스트는 끄고 직접 민다.
+      #   운영에서 멈추려면 서버 .env에 INGESTION_AUTO_DELIVERY=false를 넣고 앱만 다시 띄운다(compose.yaml 주석 참고).
+      auto-delivery: ${INGESTION_AUTO_DELIVERY:true}
+      # 컨슈머 이름의 앞부분. 비우면 호스트명 + 임의 8자(인스턴스마다 달라야 미확인 목록이 갈린다).
+      instance-id: ${INGESTION_INSTANCE_ID:}
+      relay: {interval: 200ms, batch-size: 50, batch-deadline: 3s}
+      # 커맨드는 1건씩 읽는다. 여러 건을 가져가면 뒤 건이 앞 건을 기다리는 동안 다른 워커는 논다.
+      #   block은 spring.data.redis.timeout(5s)보다 짧아야 한다.
+      consumer: {command-read-count: 1, result-read-count: 10, block: 1s}
+      # 처리 중 종료된 컨슈머의 메시지를 넘겨받기까지의 시간. 가장 긴 call-timeout(상세 60초)보다 길어야 한다(기동 때 검사).
+      #   짧으면 아직 처리 중인 커맨드를 다른 컨슈머가 넘겨받아 외부 API를 한 번 더 부른다.
+      reclaim-idle: 70s
+      max-deliveries: 3
+      outbox-retention: 1d
+    steps:
+      # 서버 한 대만 남아도 ceil(max-in-flight ÷ workers) × call-timeout < timeout 이어야 한다(기동 때 검사).
+      # max-attempts는 처음 1번과 재시도 3번이다. call-timeout은 @Retry와 fallback을 포함한 워커 호출 한 번의 진짜 상한이다:
+      #   시도마다 연결 시간 초과 + 응답 시간 초과, 그 사이 재시도 대기(1초, 2초, 무작위 ±50%라 최대 1.5초 + 3초)를 다 쓴 경우.
+      #   max-in-flight(장르 6건은 호출 속도 제한)는 그대로 두고 응답 기한(timeout)을 맞춘다.
+      #   상세: 3번 × (연결 3초 + 응답 15초) + 4.5초 = 58.5초 → 60초, ceil(10 ÷ 2) × 60초 = 300초 < 305초
+      #   장르: Gemini 3번 × 10초 + 4.5초 + OpenAI 10초 = 44.5초 → 45초(두 SDK의 시간 초과는 연결을 포함한 호출 전체),
+      #         ceil(6 ÷ 2) × 45초 = 135초 < 140초
+      #   영업시간: 재시도 없음, 구글 연결 3초 + 응답 10초 = 13초 → 15초, ceil(10 ÷ 2) × 15초 = 75초 < 90초
+      detail-collection: {workers: 2, timeout: 305s, call-timeout: 60s, max-attempts: 4, max-in-flight: 10}
+      genre-classification: {workers: 2, timeout: 140s, call-timeout: 45s, max-attempts: 4, max-in-flight: 6}
+      hours-collection: {workers: 2, timeout: 90s, call-timeout: 15s, max-attempts: 4, max-in-flight: 10}
+      normalization: {workers: 1, timeout: 30s, call-timeout: 1s, max-attempts: 4, max-in-flight: 20}
+    # hold: 회로가 열려 보류한 단계를 다시 지시하기까지. 회로의 열림 시간(serverFailure의 wait-duration-in-open-state)과 같게 둔다.
+    #   비우면 기동 때 실패한다(0이면 보류한 단계를 재지시 주기마다 다시 지시한다).
+    backoff: {base: 5s, max: 10m, jitter-ratio: 0.2, hold: 60s}
+    redispatch: {interval: 1s, batch-size: 100}
+    consumers: {results: 2}
+    # 하루 한 번의 목록 수집. 1분마다 남았는지 확인한다(재배포로 01시를 놓쳐도 그날 안에 돈다). 8번 시도하면 장애가 약 1시간 반
+    #   이어져도 그날 안에 수집한다. 두 대가 함께 확인해도 collect_run(날짜) 잠금으로 한 대만 맡는다.
+    collect: {start-at: "01:00", lease: 5m, max-attempts: 8, backoff: {base: 1m, max: 30m, jitter-ratio: 0.2}}
+    # 새 경로 전용 장르 AI 연결의 응답 시간 초과(사용자 전시가 쓰는 공유 연결 60초와 따로)
+    genre:
+      timeout: 10s
+    # 수집 알림(전시 등록됨, 처리 불가 메시지 보관됨). 커밋 뒤 다른 스레드에서 보낸다. 웹훅이 비면 로그로만 남긴다.
+    notification:
+      slack-webhook-url: ${INGESTION_SLACK_WEBHOOK_URL:}
+      retry: {max-retries: 3, delay: 1s, multiplier: 2}
 
   # 공공데이터 전시 API(한눈에보는문화정보조회서비스, data.go.kr 15138937) 접속 설정. (03_전시.md CATALOG 출처)
   # service-key: data.go.kr 일반 인증키. 공공데이터 오픈API 키라 저위험 + 재발급 가능해 yaml에 직접 둔다(팀 참고용).
@@ -243,9 +235,6 @@ app:
   exhibition:
     demo-seed:
       enabled: ${EXHIBITION_DEMO_SEED:false}
-    # 전시 카탈로그 정기 동기화 스케줄. sync.cron 시각에 목록 동기화 + 상세 보강을 수행한다(기본 매일 자정).
-    sync:
-      cron: ${EXHIBITION_SYNC_CRON:0 0 1 * * *}
     # 조회수 랭킹(Redis Sorted Set). 원본은 Redis 날짜 버킷이고, 순위판은 5분마다 원본에서 다시 만든다.
     #   active-types: 기록·재계산할 순위판(RECENT_3D·DAILY·WEEKLY·TRENDING 중). 조회 1번에 순위판 수만큼 ZINCRBY.
     #   banner-type: 홈 배너가 읽을 순위판(active-types 안에 있어야 함). 알고리즘 교체는 이 값만 바꾼다.
@@ -255,26 +244,18 @@ app:
       rebuild-cron: ${EXHIBITION_RANKING_REBUILD_CRON:0 */5 * * * *}
     # 전시 장르 분류(ADR-11). classifier로 주 분류기를 고른다(구현들 빈 공존, 무중단 교체).
     #   mock(기본, develop·로컬·CI): 제목 해시 결정적 분류 — AI 호출·비용 0, provider=MOCK 계보.
-    #   gemini(운영 prod): 폴백 체인 = 1차 Gemini → 2차 OpenAI(각 1회 시도 — 호출 내 재시도·서킷브레이커 없음).
-    #     전 공급자 실패 시 폴백값 없이 예외 → 아웃박스 RETRYABLE(무기한) → draft 승격 대기.
+    #   gemini(운영 prod): 사용자 전시 분류는 폴백 체인 = 1차 Gemini → 2차 OpenAI(각 1회 시도 — 호출 내 재시도와 서킷브레이커 없음).
+    #     수집 장르 단계는 따로 짧은 재시도와 회로를 걸고 429나 회로 거절일 때만 OpenAI로 분류한다(app.ingestion.genre, resilience4j).
     #   openai.*: 2차 공급자 전용 버킷 — 감상문용 app.ai.*와 한도 분리(장르 백필이 감상문 한도를 안 태움).
     genre:
       classifier: ${GENRE_CLASSIFIER:mock}
       openai:
         api-key: ${OPENAPI_KEY:}
         model: ${GENRE_OPENAI_MODEL:gpt-5.4-nano}
-    # 공공데이터(CATALOG) 보강 — 목록 동기화는 목록 필드만 적재하므로 장르(분류)·상세2(price 등)를 이어서 채운다.
-    #   장르: 동기화(부팅 1회·매일 자정) "직후에만" 신규 적재분(미분류 행)을 배치로(배치당 AI 1콜) 분류한다.
-    #        별도 주기 백필 없음 — 동기화가 신규만 추가하므로 미분류 행 = 방금 추가된 전시(멱등, 신규 없으면 no-op).
-    #        부팅 분류는 데몬 스레드로 수행해 readiness/헬스체크를 막지 않는다.
-    #   상세(가격 등): 별도 백필 잡 없이 syncCatalog가 목록+상세를 한 패스로 받아 적재 시점에 함께 채운다(무료 섹션이 실제로 뜨게 하는 근본 값).
-    enrich:
-      genre-batch-size: ${ENRICH_GENRE_BATCH_SIZE:20}  # 60s 타임아웃 안에서 검증된 크기(키우면 ReadTimeout→랜덤 폴백 위험)
-      genre-max-batches-per-run: ${ENRICH_GENRE_MAX_BATCHES:3}  # 회당 소량 → 무료 RPM 안 넘김(대량 백로그는 다음 동기화가 이어서 소진)
     # 전시 영업시간(운영시간) — 구글 Places(New)로 place_addr를 조회해 exhibitions.operating_hours를 채운다.
     #   provider: 유료호출 게이팅. 기본 mock(로컬·CI·develop 0콜, 고정 샘플). 운영(main)만 google + GOOGLE_MAPS_API_KEY 주입.
-    #     google이라도 api-key가 비면 mock로 폴백(안전 기본값). 원본은 google_place_hours(매 실행 초기화 스테이징).
-    #   대상 선별: 주소 있고 미조회거나 refresh-after-days보다 오래된 전시만 → 매일 돌아도 스테디 상태 호출 ≈ 0(신규/만료만).
+    #     google이라도 api-key가 비면 mock로 폴백(안전 기본값). 원본은 place_hours_snapshot(수집 영업시간 단계).
+    #   대상 선별: 수집 영업시간 단계가 영업시간이 아직 없는 전시장만 조회한다 → 스테디 상태 호출 ≈ 0(새 전시장만).
     place-hours:
       provider: ${PLACE_HOURS_PROVIDER:mock}
       base-url: ${GOOGLE_MAPS_BASE_URL:https://places.googleapis.com}
@@ -282,20 +263,6 @@ app:
       language-code: ko
       region-code: KR
       timeout-seconds: ${GOOGLE_MAPS_TIMEOUT_SECONDS:10}      # 무응답 stall 시 스레드·커넥션 장기 점유 방지
-    # 전시 아웃박스(exhibition_outbox) — at-least-once 재시도 파이프라인(상세·장르·영업시간 재검증의 단일 상태머신, ADR-10).
-    #   메시지는 상태 변경과 같은 트랜잭션에서 적재되고(원자성), 상태가 DB에 남아 재시작 후에도 이어서 처리된다.
-    #   릴레이 = 스케줄 폴링(durable 엔진) + 커밋 직후 이벤트 드레인(글루 — 유실돼도 폴링이 줍는다).
-    #   재시도 분류: timeout/5xx/429=RETRYABLE(지수 백오프), 4xx/파싱실패=PERMANENT. 최대 시도 초과 시 승격(무한 재시도 방지).
-    outbox:
-      max-attempts: ${OUTBOX_MAX_ATTEMPTS:3}                 # 재시도 가능한 실패를 몇 번까지(초과 시 FAILED_PERMANENT)
-      base-backoff-seconds: ${OUTBOX_BASE_BACKOFF_SECONDS:60} # 지수 백오프 기준 간격(첫 재시도까지)
-      max-backoff-seconds: ${OUTBOX_MAX_BACKOFF_SECONDS:3600} # 백오프 상한(간격이 무한정 벌어지지 않게)
-      batch-size: ${OUTBOX_BATCH_SIZE:50}                    # 한 드레인에서 집는 메시지 수 상한
-      poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:43200000}
-      # 주간 정리(설계 §9): 보존 기간 경과 SUCCEEDED만 소량 배치 삭제(FAILED_PERMANENT 보존). 매주 일요일 03시.
-      purge-cron: ${OUTBOX_PURGE_CRON:0 0 3 * * SUN}
-      purge-retention-days: ${OUTBOX_PURGE_RETENTION_DAYS:7}
-      purge-batch-size: ${OUTBOX_PURGE_BATCH_SIZE:500}     # 릴레이 폴링 주기(ms) — durable 엔진의 심박
 
   # 리마인드(오늘의 여운) — 기록 작성 후 소환 대상이 되기까지의 경과 시간. 스케줄 발송이 아니라 조회 시점 판정(pull)이라
   #   이 값만 바꾸면 즉시 반영된다. 정식 기본 7d(운영 베타 한정 단축은 prod 프로파일 참고).

@@ -32,7 +32,7 @@ import modi.backend.domain.exhibition.hours.PlaceHoursVendor;
  * 정준행이 없으면 operatingHours는 null(폴백 없음), 같은 전시장을 공유하는 전시들은 한 정준행을 함께 읽는다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class PlaceHoursReadSwitchTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

@@ -52,7 +52,7 @@ import modi.backend.support.cache.MyCache;
  *   - 항목·순서·총 건수·hasNext·nextCursor가 같아야 하고, 그 nextCursor로 이어 읽은 다음 페이지도 맞아야 함
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 @AutoConfigureMockMvc
 class ExhibitionListCacheHitIntegrationTest {
 

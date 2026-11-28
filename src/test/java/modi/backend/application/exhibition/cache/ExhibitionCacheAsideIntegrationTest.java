@@ -46,7 +46,7 @@ import modi.backend.support.cache.MyCache;
  *   - 그래서 "이 컨텍스트의 리스너가 Redis 삭제에 성공한 횟수"(계측), 이 서버의 L1, 그리고 사용자가 보는 값으로 본다
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionCacheAsideIntegrationTest {
 
 	@Autowired

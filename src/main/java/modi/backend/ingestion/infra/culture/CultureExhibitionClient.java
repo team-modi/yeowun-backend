@@ -24,7 +24,7 @@ import modi.backend.support.error.CoreException;
  * 한눈에보는문화정보(15138937) realm2(목록 1페이지)·detail2(상세) <b>단건 호출</b> 담당.
  * <p>
  * 요청선 조립({@link RestClient})·응답 수신·예외 변환까지가 이 클래스의 일이다.
- * <b>페이지 순회는 여기 없다</b> — 콜 하나하나가 감사·조기 종료의 단위라 {@code ExhibitionKoreaCultureService}가 순회한다.
+ * <b>페이지 순회는 여기 없다</b> — 콜 하나하나가 감사의 단위라 수집 목록 어댑터({@code CultureCatalogAdapter})가 순회한다.
  * 이 클래스는 <b>한 페이지·한 건</b>을 부르고 도메인 어휘로 돌려주는 데까지다(포트 구현 = DIP).
  * <p>
  * 응답(XML)은 Spring의 XML 메시지 컨버터가 응답 record로 곧바로 역직렬화하고, 벤더 실패 판정은
@@ -59,7 +59,7 @@ public class CultureExhibitionClient implements ExhibitionCatalogClient {
 
 	/**
 	 * 목록 <b>한 페이지</b>를 가져온다 — 전송과 응답 검증만 한다.
-	 * 전체 순회도, 호출 감사도 {@link CultureCatalogReader}의 몫이다.
+	 * 전체 순회도, 호출 감사도 수집 목록 어댑터({@code CultureCatalogAdapter})의 몫이다.
 	 */
 	@Override
 	public CatalogPage fetchPage(CatalogFetchCriteria criteria, int page) {
@@ -144,7 +144,7 @@ public class CultureExhibitionClient implements ExhibitionCatalogClient {
 			if (items.isEmpty()) {
 				// resultCode=00인데 items가 빈 응답 — 없는 seq에서 실제로 나온다(실측 2026-07-21).
 				// 정상 운영에선 목록에서 받은 seq만 부르므로, 이건 "목록 이후 원천에서 삭제됨"을 뜻한다.
-				throw new CoreException(ExhibitionErrorCode.EXTERNAL_API_UNAVAILABLE,
+				throw new CultureVendorException(CultureVendorException.Reason.ITEM_MISSING, response.resultCode(),
 						"외부 전시 API 상세 없음(원천에서 사라진 전시): seq=" + externalId);
 			}
 			return response;

@@ -1,15 +1,9 @@
 package modi.backend.interfaces.record;
 
-import modi.backend.ingestion.infra.culture.KoreaCultureDto;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import modi.backend.domain.exhibition.catalog.CatalogDetailData;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.BDDMockito.given;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -18,7 +12,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.LocalDate;
-import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,21 +21,18 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import modi.backend.TestcontainersConfiguration;
-import modi.backend.ingestion.application.ExhibitionIngestionOrchestrator;
-import modi.backend.ingestion.domain.SyncTrigger;
 import modi.backend.application.exhibition.ExhibitionFacade;
+import modi.backend.application.exhibition.contract.ExhibitionRegistrar;
+import modi.backend.application.exhibition.contract.ExhibitionRegistration;
 import modi.backend.domain.auth.TokenProvider;
-import modi.backend.ingestion.domain.data.CatalogExhibitionData;
-import modi.backend.ingestion.domain.data.CatalogPage;
 import modi.backend.domain.exhibition.catalog.Exhibition;
-import modi.backend.ingestion.domain.port.ExhibitionCatalogClient;
 import modi.backend.domain.exhibition.catalog.ExhibitionCategory;
 import modi.backend.domain.exhibition.catalog.ExhibitionRegion;
 import modi.backend.domain.exhibition.catalog.ExhibitionRepository;
+import modi.backend.domain.exhibition.genre.GenreProvider;
 import modi.backend.domain.user.User;
 import modi.backend.domain.user.UserRepository;
 import modi.backend.infra.record.RecordJpaRepository;
@@ -73,12 +63,10 @@ class RecordV1ControllerTest {
 	@Autowired
 	ExhibitionFacade exhibitionFacade;
 
+	// 스냅샷 독립성 e2e(Task 14)에서만 사용 — 수집이 전시를 등록하는 유일한 통로(코어 등록 계약)로 CATALOG 전시를 만들고,
+	//   같은 원천으로 다시 등록해 원본 전시가 덮이지 않는지 본다.
 	@Autowired
-	ExhibitionIngestionOrchestrator ingestionOrchestrator;
-
-	// 스냅샷 독립성 e2e(Task 14)에서만 사용 — CATALOG 재동기화로 원본 전시 제목을 실제로 바꿔보기 위해 수집 포트를 목으로 둔다.
-	@MockitoBean
-	ExhibitionCatalogClient catalogClient;
+	ExhibitionRegistrar exhibitionRegistrar;
 
 	// 기록 API는 @Authentication 으로 실제 로그인 사용자를 받는다(X-User-Id 스텁 폐기).
 	// 테스트는 유저를 저장한 뒤 그 유저의 access 토큰을 Bearer 로 보내 인증한다.
@@ -168,20 +156,9 @@ class RecordV1ControllerTest {
 		String originalTitle = "스냅샷 원본전시-" + System.nanoTime();
 		String mutatedTitle = "스냅샷 변경후전시-" + System.nanoTime();
 
-		// 1) 전시 동기화(목) — 원본 제목으로 CATALOG 최초 적재
-		given(catalogClient.isConfigured()).willReturn(true);
-		given(catalogClient.fetchPage(any(), anyInt())).willReturn(listData(List.of(
-				new CatalogExhibitionData(externalId, originalTitle, "스냅샷 갤러리", today.minusDays(5),
-						today.plusDays(25), ExhibitionRegion.SEOUL, ExhibitionCategory.PAINTING,
-						"https://poster/snapshot.jpg", null, "기관", null, null, null, "전시", "서울"))));
-		// 상세를 못 받으면 게이트를 못 채워 승격이 막힌다(Optional 제거 이후) — 이 테스트 주제와 무관하므로 최소 상세를 준다.
-		given(catalogClient.fetchDetail(anyString())).willReturn(new KoreaCultureDto.Detail2Response.Item("SEQ", null, null, null, null, null, null, null, null, null,
-				null, null, null, null, null, null, null, null));
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
-		ingestionOrchestrator.consumeDetailFetch(); // 스테이징 → 상세 해소(ADR-10 — 전시는 승격 후에만 나타난다)
-		ingestionOrchestrator.consumeGenreClassification();
-		ingestionOrchestrator.consumePromotion(); // 승격 소비(ADR-12) // 장르 분류(테스트 기본 mock) + 승격
-		Long catalogExhibitionId = exhibitionRepository.findByExternalId(externalId).orElseThrow().getId();
+		// 1) 수집 등록 — 원본 제목으로 CATALOG 최초 적재(수집의 정규화 및 저장이 부르는 코어 등록 계약)
+		Long catalogExhibitionId = exhibitionRegistrar.register(catalogRegistration(externalId, originalTitle,
+				"스냅샷 갤러리", "https://poster/snapshot.jpg", today), java.time.LocalDateTime.now()).exhibitionId();
 
 		// 2) 기록 작성 — RecordService.create가 이 시점의 전시 제목을 스냅샷으로 박제한다
 		String createResponse = mockMvc.perform(post("/api/v1/records")
@@ -211,16 +188,10 @@ class RecordV1ControllerTest {
 				.andExpect(jsonPath("$.data.content[?(@.recordId==" + recordId + ")].exhibitionTitle")
 						.value(hasItem(originalTitle)));
 
-		// 4) 같은 externalId를 다른 제목으로 재동기화 — 동기화는 "신규만 추가" 정책이라 기존 행을 건드리지 않는다.
-		given(catalogClient.isConfigured()).willReturn(true);
-		given(catalogClient.fetchPage(any(), anyInt())).willReturn(listData(List.of(
-				new CatalogExhibitionData(externalId, mutatedTitle, "스냅샷 갤러리 이전", today.minusDays(5),
-						today.plusDays(25), ExhibitionRegion.SEOUL, ExhibitionCategory.PAINTING,
-						"https://poster/mutated.jpg", null, "기관", null, null, null, "전시", "서울"))));
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
-		ingestionOrchestrator.consumeDetailFetch(); // 스테이징 → 상세 해소(ADR-10 — 전시는 승격 후에만 나타난다)
-		ingestionOrchestrator.consumeGenreClassification();
-		ingestionOrchestrator.consumePromotion(); // 승격 소비(ADR-12) // 장르 분류(테스트 기본 mock) + 승격
+		// 4) 같은 externalId를 다른 제목으로 다시 등록 — 등록은 원천 id로 멱등이라("신규만 추가") 기존 행을 건드리지 않는다.
+		Long resyncedId = exhibitionRegistrar.register(catalogRegistration(externalId, mutatedTitle, "스냅샷 갤러리 이전",
+				"https://poster/mutated.jpg", today), java.time.LocalDateTime.now()).exhibitionId();
+		assertThat(resyncedId).isEqualTo(catalogExhibitionId);
 
 		// 기존 전시 행이 원천 갱신본으로 덮이지 않았음을 확인한다(신규만 추가 — 재적재 갱신 없음).
 		Exhibition afterResync = exhibitionRepository.findByExternalId(externalId).orElseThrow();
@@ -360,12 +331,12 @@ class RecordV1ControllerTest {
 		return response.replaceAll("(?s).*\"recordId\":(\\d+).*", "$1");
 	}
 
-	/**
-	 * 목록 수집 결과 래퍼 — 포트가 이제 "원천이 말한 총 건수·절단 여부"까지 돌려준다(이관 5단계, ingestion_run이 채울 값).
-	 * 이 테스트들의 관심사가 아니라 아이템만 담고 totalCount는 수집 수와 같게 둔다(= 절단 없음).
-	 */
-	private static CatalogPage listData(java.util.List<CatalogExhibitionData> items) {
-		return new CatalogPage(items, items.size());
+	/** 수집이 완성해 코어에 넘기는 CATALOG 전시 한 건(상세와 장르는 이 테스트 주제와 무관해 최소값만). */
+	private static ExhibitionRegistration catalogRegistration(String externalId, String title, String placeName,
+			String posterUrl, LocalDate today) {
+		return new ExhibitionRegistration(externalId, title, placeName, ExhibitionRegion.SEOUL, null, null, null,
+				today.minusDays(5), today.plusDays(25), ExhibitionCategory.PAINTING, posterUrl, null, "기관", null,
+				null, null, null, null, null, "회화", GenreProvider.MOCK, null);
 	}
 
 }

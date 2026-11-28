@@ -24,6 +24,16 @@ DELETE FROM culture_list_snapshot;
 DELETE FROM exhibitions;
 DELETE FROM exhibition_place;
 -- 파이프라인 테이블도 비운다 — 재시드 후 옛 in-flight 행(draft·메시지·감사)이 잔존해 시드 off 전환 시 오동작하지 않게.
+-- 수집 오케스트레이션(V64~V66) 표: 단계와 이력, outbox, DLQ, 실행 기록, 처리 이력, 요청 기록, 영업시간 스냅샷.
+DELETE FROM ingestion_step_history;
+DELETE FROM ingestion_step;
+DELETE FROM exhibition_ingestion;
+DELETE FROM outbox;
+DELETE FROM dead_letter;
+DELETE FROM collect_run;
+DELETE FROM processed_message;
+DELETE FROM external_api_request;
+DELETE FROM place_hours_snapshot;
 DELETE FROM exhibition_progress;
 DELETE FROM genre_snapshot;
 DELETE FROM exhibition_outbox;

@@ -35,7 +35,7 @@ import modi.backend.support.time.AppTime;
  * <p>구현이 바뀌어도 <b>페이지를 이어 붙이면 전체가 순서대로 빠짐없이 나온다</b>는 계약은 그대로여야 한다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class BookmarkListPagingTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

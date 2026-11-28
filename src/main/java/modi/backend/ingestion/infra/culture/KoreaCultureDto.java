@@ -7,6 +7,7 @@ import modi.backend.domain.exhibition.catalog.ExhibitionCategory;
 import modi.backend.domain.exhibition.catalog.ExhibitionRegion;
 import modi.backend.ingestion.domain.data.CatalogExhibitionData;
 import modi.backend.ingestion.domain.data.CultureDetailPayload;
+import modi.backend.ingestion.domain.data.CultureFieldCodec;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import tools.jackson.dataformat.xml.annotation.JacksonXmlElementWrapper;

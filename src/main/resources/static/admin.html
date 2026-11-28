@@ -343,9 +343,13 @@ async function loadApiStats(){
 
 checkSession();
 
-/* ── ingestion (수집 파이프라인) ── */
-const ing={pStatus:'',pPage:0,oStatus:'',oPage:0};
-const pillCls=s=>({PENDING:'',ENRICHING:'',COMPLETED:'s2',FAILED:'s5',SUCCEEDED:'s2',FAILED_RETRYABLE:'s4',FAILED_PERMANENT:'s5'}[s]||'');
+/* ── ingestion (수집: 상세 → 장르와 영업시간 → 정규화 및 저장) ── */
+const ING_SIZE=20;
+const ING_STEPS=['DETAIL_COLLECTION','GENRE_CLASSIFICATION','HOURS_COLLECTION','NORMALIZATION'];
+const ING_STEP_LABEL={DETAIL_COLLECTION:'상세',GENRE_CLASSIFICATION:'장르',HOURS_COLLECTION:'영업시간',NORMALIZATION:'정규화 및 저장'};
+const ING_STATUSES=['PENDING','DISPATCHED','RETRY_WAITING','COMPLETED','HALTED'];
+const ing={sStatus:'HALTED',sPage:0,dStatus:'OPEN',dPage:0,ext:''};
+const pillCls=s=>({COMPLETED:'s2',REPROCESSED:'s2',RUNNING:'s4',DISPATCHED:'s4',RETRY_WAITING:'s4',HALTED:'s5',OPEN:'s5'}[s]||'');
 /* ── 캐시 ── */
 // 히트율은 -1이 "아직 조회 없음"이다. 0%로 찍으면 "전부 미스"로 읽혀서 오해가 생긴다.
 const pct=v=>(v==null||v<0)?'—':(v*100).toFixed(1)+'%';
@@ -419,55 +423,83 @@ async function loadCache(){
 async function loadIngestion(){
   const el=$('#ingestion');el.innerHTML='<div class="empty">불러오는 중…</div>';
   try{
-    const [s,runs,prog,ob]=await Promise.all([
+    const [s,runs,steps,dls]=await Promise.all([
       api('/api-admin/v1/ingestion/summary'),
       api('/api-admin/v1/ingestion/runs?page=0&size=10'),
-      api(`/api-admin/v1/ingestion/progress?status=${ing.pStatus}&page=${ing.pPage}&size=20`),
-      api(`/api-admin/v1/ingestion/outbox?status=${ing.oStatus}&page=${ing.oPage}&size=20`)
+      api(`/api-admin/v1/ingestion/steps?status=${ing.sStatus}&page=${ing.sPage}&size=${ING_SIZE}`),
+      api(`/api-admin/v1/ingestion/dead-letters?status=${ing.dStatus}&page=${ing.dPage}&size=${ING_SIZE}`)
     ]);
+    let detail=null,detailErr='';
+    if(ing.ext){try{detail=await api('/api-admin/v1/ingestion/exhibitions/'+encodeURIComponent(ing.ext));}catch(e){detailErr=e.message;}}
+    const cnt=(step,status)=>s.steps.filter(c=>(!step||c.stepType===step)&&c.status===status).reduce((a,c)=>a+c.count,0);
     const sel=(id,cur,opts)=>`<select id="${id}" class="in" style="width:auto;padding:6px 10px">`+
-      ['<option value="">전체</option>',...opts.map(o=>`<option value="${o}"${o===cur?' selected':''}>${o}</option>`)].join('')+`</select>`;
+      opts.map(o=>`<option value="${o}"${o===cur?' selected':''}>${o}</option>`).join('')+`</select>`;
+    const cut=(v,w)=>`<td class="muted" style="max-width:${w}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v||'')}">${esc(v||'-')}</td>`;
+    const extBtn=id=>id?`<a href="#" data-ext="${esc(id)}"><b>${esc(id)}</b></a>`:'-';
+    const stepRow=t=>`<tr><td>${extBtn(t.externalId)}</td><td>${esc(ING_STEP_LABEL[t.stepType]||t.stepType)}</td><td><span class="pill ${pillCls(t.status)}">${t.status}</span></td><td class="r num">${t.attemptCount}</td><td class="r num">${t.attemptNo}</td><td class="muted">${fday(t.nextCheckAt)}</td>${cut(t.lastError,260)}<td class="muted">${fday(t.updatedAt)}</td></tr>`;
     el.innerHTML=`
       <div class="grid kpis">
-        ${kpi('진행중',nf(s.progressPending+s.progressEnriching),'PENDING '+nf(s.progressPending)+' · ENRICHING '+nf(s.progressEnriching))}
-        ${kpi('승격 완료',nf(s.progressCompleted))}
-        ${kpi('진행 실패',nf(s.progressFailed),'수동 재시도 대상',s.progressFailed>0)}
-        ${kpi('이벤트 대기/재시도',nf(s.outboxPending+s.outboxRetryable),'PENDING '+nf(s.outboxPending)+' · RETRYABLE '+nf(s.outboxRetryable))}
-        ${kpi('이벤트 영구 실패',nf(s.outboxFailedPermanent),'총 3회 시도 소진',s.outboxFailedPermanent>0)}
-        ${kpi('이벤트 성공 누적',nf(s.outboxSucceeded))}
+        ${kpi('등록 완료',nf(cnt('NORMALIZATION','COMPLETED')),'정규화 및 저장까지 끝난 전시')}
+        ${kpi('대기',nf(cnt(null,'PENDING')),'앞 단계를 기다리거나 지시 자리를 기다리는 단계')}
+        ${kpi('진행 중',nf(cnt(null,'DISPATCHED')+cnt(null,'RETRY_WAITING')),'DISPATCHED '+nf(cnt(null,'DISPATCHED'))+', RETRY_WAITING '+nf(cnt(null,'RETRY_WAITING')))}
+        ${kpi('중단',nf(cnt(null,'HALTED')),'시도 상한 소진이나 다시 해도 같은 실패',cnt(null,'HALTED')>0)}
+        ${kpi('처리 불가(DLQ)',nf(s.openDeadLetters),'재처리를 기다리는 메시지',s.openDeadLetters>0)}
       </div>
-      <div class="card" style="margin-bottom:14px"><h3>수집 런 (최근 10회 — 01시 스케줄/수동)</h3>
-        <div class="scroll"><table class="tbl"><thead><tr><th>#</th><th>트리거</th><th>시작</th><th>종료</th><th class="r">수집</th><th class="r">신규 스테이징</th></tr></thead>
-        <tbody>${runs.items.map(r=>`<tr><td class="num">${r.id}</td><td><b>${esc(r.trigger)}</b></td><td class="muted">${fdt(r.startedAt)}</td><td class="muted">${fdt(r.finishedAt)}</td><td class="r num">${nf(r.collected)}</td><td class="r num">${nf(r.inserted)}</td></tr>`).join('')||'<tr><td colspan="6" class="empty">런 없음</td></tr>'}</tbody></table></div></div>
-      <div class="card" style="margin-bottom:14px"><h3 style="display:flex;gap:10px;align-items:center">전시 초기화 진행 ${sel('ingPStatus',ing.pStatus,['PENDING','ENRICHING','COMPLETED','FAILED'])}<span class="muted" style="font-weight:400;font-size:12px">${nf(prog.totalElements)}건</span></h3>
-        <div class="scroll"><table class="tbl"><thead><tr><th>원천키</th><th>상태</th><th>전시장</th><th>새/기존</th><th>상세</th><th>장르</th><th>전시ID</th><th>막힌 사유</th><th>갱신</th><th></th></tr></thead>
-        <tbody>${prog.items.map(p=>`<tr><td><b>${esc(p.externalId)}</b></td><td><span class="pill ${pillCls(p.status)}">${p.status}</span></td><td class="muted">${esc(p.placeKey||'-')}</td><td class="muted">${p.placeOutcome||'-'}</td><td class="muted">${p.detailResolvedAt?'✓':'·'}</td><td class="muted">${p.genreClassifiedAt?'✓':'·'}</td><td class="num">${p.promotedExhibitionId||'-'}</td><td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.lastError||'')}">${esc(p.lastError||'-')}</td><td class="muted">${fday(p.updatedAt)}</td><td>${p.status!=='COMPLETED'?`<button class="btn" style="padding:4px 10px" onclick="retryProgress('${esc(p.externalId)}')">재시도</button>`:''}</td></tr>`).join('')||'<tr><td colspan="10" class="empty">데이터 없음</td></tr>'}</tbody></table></div>
-        ${pager(prog,'ingP')}</div>
-      <div class="card"><h3 style="display:flex;gap:10px;align-items:center">이벤트 아웃박스 ${sel('ingOStatus',ing.oStatus,['PENDING','FAILED_RETRYABLE','FAILED_PERMANENT','SUCCEEDED'])}<span class="muted" style="font-weight:400;font-size:12px">${nf(ob.totalElements)}건</span></h3>
-        <div class="scroll"><table class="tbl"><thead><tr><th>#</th><th>이벤트</th><th>대상</th><th>상태</th><th class="r">시도</th><th>다음 시도</th><th>마지막 오류</th><th>갱신</th><th></th></tr></thead>
-        <tbody>${ob.items.map(m=>`<tr><td class="num">${m.id}</td><td><b>${esc(m.eventType)}</b></td><td class="muted">${esc(m.targetKey)}</td><td><span class="pill ${pillCls(m.status)}">${m.status}</span></td><td class="r num">${m.attemptCount}</td><td class="muted">${fdt(m.nextAttemptAt)}</td><td class="muted" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(m.lastError||'')}">${esc(m.lastError||'-')}</td><td class="muted">${fday(m.updatedAt)}</td><td>${m.status==='FAILED_PERMANENT'?`<button class="btn" style="padding:4px 10px" onclick="retryOutbox(${m.id})">재시도</button>`:''}</td></tr>`).join('')||'<tr><td colspan="9" class="empty">데이터 없음</td></tr>'}</tbody></table></div>
-        ${pager(ob,'ingO')}</div>`;
-    const ps=$('#ingPStatus');if(ps)ps.onchange=()=>{ing.pStatus=ps.value;ing.pPage=0;loadIngestion();};
-    const os=$('#ingOStatus');if(os)os.onchange=()=>{ing.oStatus=os.value;ing.oPage=0;loadIngestion();};
+      <div class="card" style="margin-bottom:14px"><h3>단계별 상태</h3>
+        <div class="scroll"><table class="tbl"><thead><tr><th>단계</th>${ING_STATUSES.map(st=>`<th class="r">${st}</th>`).join('')}</tr></thead>
+        <tbody>${ING_STEPS.map(step=>`<tr><td><b>${ING_STEP_LABEL[step]}</b></td>${ING_STATUSES.map(st=>`<td class="r num">${nf(cnt(step,st))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+      <div class="card" style="margin-bottom:14px"><h3 style="display:flex;gap:10px;align-items:center">목록 수집 실행 <span class="muted" style="font-weight:400;font-size:12px">최근 10일, 매일 01시 이후 한 번(두 대 중 한 대가 맡음)</span>
+          <button class="btn" style="padding:4px 10px;margin-left:auto" id="ingCollect">지금 수집</button></h3>
+        <div class="scroll"><table class="tbl"><thead><tr><th>날짜</th><th>상태</th><th class="r">시도</th><th class="r">목록</th><th class="r">새 수집</th><th>시작</th><th>종료</th><th>사유</th></tr></thead>
+        <tbody>${runs.map(r=>`<tr><td class="num"><b>${esc(r.runDate)}</b></td><td><span class="pill ${pillCls(r.status)}">${r.status}</span></td><td class="r num">${r.attemptCount}</td><td class="r num">${nf(r.fetched)}</td><td class="r num">${nf(r.created)}</td><td class="muted">${fdt(r.startedAt)}</td><td class="muted">${fdt(r.finishedAt)}</td>${cut(r.lastError,280)}</tr>`).join('')||'<tr><td colspan="8" class="empty">실행 기록 없음</td></tr>'}</tbody></table></div></div>
+      <div class="card" style="margin-bottom:14px"><h3 style="display:flex;gap:10px;align-items:center">전시 한 건 보기
+          <input id="ingExtIn" class="in" style="width:220px;padding:6px 10px" placeholder="원천키(external_id)" value="${esc(ing.ext)}">
+          <button class="btn" style="padding:4px 10px" id="ingExtGo">보기</button>${ing.ext?'<button class="btn" style="padding:4px 10px" id="ingExtClose">닫기</button>':''}</h3>
+        ${!ing.ext?'<div class="muted" style="font-size:12px">아래 표의 원천키를 누르거나 직접 입력하면 단계별 지금 상태와 상태가 바뀐 이력을 봅니다.</div>'
+          :detailErr?`<div class="empty">${esc(detailErr)}</div>`
+          :`<div class="scroll"><table class="tbl"><thead><tr><th>원천키</th><th>단계</th><th>상태</th><th class="r">시도</th><th class="r">시도 번호</th><th>다음 확인</th><th>마지막 오류</th><th>갱신</th></tr></thead>
+            <tbody>${detail.steps.map(stepRow).join('')}</tbody></table></div>
+            <div class="scroll" style="margin-top:10px"><table class="tbl"><thead><tr><th>시각</th><th>단계</th><th class="r">시도 번호</th><th>이전</th><th>이후</th><th>사유</th></tr></thead>
+            <tbody>${detail.history.map(h=>`<tr><td class="muted">${fdt(h.occurredAt)}</td><td>${esc(ING_STEP_LABEL[h.stepType]||h.stepType)}</td><td class="r num">${h.attemptNo}</td><td><span class="pill ${pillCls(h.fromStatus)}">${h.fromStatus}</span></td><td><span class="pill ${pillCls(h.toStatus)}">${h.toStatus}</span></td>${cut(h.reason,300)}</tr>`).join('')||'<tr><td colspan="6" class="empty">이력 없음</td></tr>'}</tbody></table></div>`}
+      </div>
+      <div class="card" style="margin-bottom:14px"><h3 style="display:flex;gap:10px;align-items:center">상태별 단계 ${sel('ingSStatus',ing.sStatus,ING_STATUSES)}<span class="muted" style="font-weight:400;font-size:12px">갱신이 오래된 순</span></h3>
+        <div class="scroll"><table class="tbl"><thead><tr><th>원천키</th><th>단계</th><th>상태</th><th class="r">시도</th><th class="r">시도 번호</th><th>다음 확인</th><th>마지막 오류</th><th>갱신</th></tr></thead>
+        <tbody>${steps.map(stepRow).join('')||'<tr><td colspan="8" class="empty">데이터 없음</td></tr>'}</tbody></table></div>
+        ${ingPager('s',ing.sPage,steps.length)}</div>
+      <div class="card"><h3 style="display:flex;gap:10px;align-items:center">처리 불가 메시지(DLQ) ${sel('ingDStatus',ing.dStatus,['OPEN','REPROCESSED'])}<span class="muted" style="font-weight:400;font-size:12px">재처리는 중단된 단계를 대기로 되돌려 다시 지시한다</span></h3>
+        <div class="scroll"><table class="tbl"><thead><tr><th>#</th><th>종류</th><th>원래 큐</th><th>원천키</th><th>단계</th><th>사유</th><th>보관</th><th>재처리</th><th></th></tr></thead>
+        <tbody>${dls.map(d=>`<tr><td class="num">${d.id}</td><td><b>${esc(d.kind)}</b></td><td class="muted">${esc(d.sourceQueue)}</td><td>${extBtn(d.externalId)}</td><td>${esc(ING_STEP_LABEL[d.stepType]||d.stepType||'-')}</td>${cut(d.reason,260)}<td class="muted">${fday(d.createdAt)}</td><td class="muted">${fday(d.reprocessedAt)}</td><td>${d.status==='OPEN'?`<button class="btn" style="padding:4px 10px" data-reprocess="${d.id}">재처리</button>`:''}</td></tr>`).join('')||'<tr><td colspan="9" class="empty">데이터 없음</td></tr>'}</tbody></table></div>
+        ${ingPager('d',ing.dPage,dls.length)}</div>`;
+    $('#ingSStatus').onchange=e=>{ing.sStatus=e.target.value;ing.sPage=0;loadIngestion();};
+    $('#ingDStatus').onchange=e=>{ing.dStatus=e.target.value;ing.dPage=0;loadIngestion();};
+    $('#ingCollect').onclick=collectNow;
+    $('#ingExtGo').onclick=()=>{ing.ext=$('#ingExtIn').value.trim();loadIngestion();};
+    const close=$('#ingExtClose');if(close)close.onclick=()=>{ing.ext='';loadIngestion();};
+    el.querySelectorAll('[data-ext]').forEach(a=>a.onclick=e=>{e.preventDefault();ing.ext=a.dataset.ext;loadIngestion();});
+    el.querySelectorAll('[data-pg]').forEach(b=>b.onclick=()=>{ing[b.dataset.pg+'Page']=Number(b.dataset.to);loadIngestion();});
+    el.querySelectorAll('[data-reprocess]').forEach(b=>b.onclick=()=>reprocessDeadLetter(Number(b.dataset.reprocess)));
   }catch(e){el.innerHTML=`<div class="empty">${esc(e.message)}</div>`;}
 }
-function pager(p,key){
-  if(p.totalPages<=1)return '';
+// 목록 응답에 전체 건수가 없어서 이 페이지가 꽉 찼는지로 다음 페이지를 가린다.
+function ingPager(key,page,len){
+  if(page<=0&&len<ING_SIZE)return '';
   return `<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
-    <button class="btn" ${p.page<=0?'disabled':''} onclick="ingPage('${key}',${p.page-1})">이전</button>
-    <span class="muted" style="align-self:center">${p.page+1} / ${p.totalPages}</span>
-    <button class="btn" ${p.page>=p.totalPages-1?'disabled':''} onclick="ingPage('${key}',${p.page+1})">다음</button></div>`;
+    <button class="btn" ${page<=0?'disabled':''} data-pg="${key}" data-to="${page-1}">이전</button>
+    <span class="muted" style="align-self:center">${page+1}쪽</span>
+    <button class="btn" ${len<ING_SIZE?'disabled':''} data-pg="${key}" data-to="${page+1}">다음</button></div>`;
 }
-function ingPage(key,page){if(key==='ingP')ing.pPage=page;else ing.oPage=page;loadIngestion();}
-async function retryProgress(externalId){
-  if(!confirm(externalId+' 재시도할까요? (실패 해제 + 미해소 스텝 이벤트 부활)'))return;
-  try{const r=await api('/api-admin/v1/ingestion/progress/'+encodeURIComponent(externalId)+'/retry',{method:'POST'});
-    setMsg('재시도 걸림: '+r.target+' → 다음 스텝 '+r.nextStep);loadIngestion();}catch(e){setMsg('재시도 실패: '+e.message);}
+const REPROCESSED={RESUMED:'중단된 단계부터 다시 지시했습니다',CLOSED:'더 할 일이 없어 닫았습니다',ALREADY_REPROCESSED:'이미 재처리된 메시지입니다'};
+async function reprocessDeadLetter(id){
+  if(!confirm('DLQ #'+id+' 메시지를 재처리할까요? (중단된 단계를 대기로 되돌려 다시 지시)'))return;
+  try{const r=await api('/api-admin/v1/ingestion/dead-letters/'+id+'/reprocess',{method:'POST'});
+    setMsg('DLQ #'+id+': '+(REPROCESSED[r.outcome]||r.outcome));loadIngestion();}catch(e){setMsg('재처리 실패: '+e.message);}
 }
-async function retryOutbox(id){
-  if(!confirm('아웃박스 #'+id+' 메시지를 되살릴까요?'))return;
-  try{const r=await api('/api-admin/v1/ingestion/outbox/'+id+'/retry',{method:'POST'});
-    setMsg('재시도 걸림: '+r.target+' ('+r.nextStep+')');loadIngestion();}catch(e){setMsg('재시도 실패: '+e.message);}
+async function collectNow(){
+  if(!confirm('지금 목록을 받아 새 전시의 수집을 시작할까요? (이미 본 전시는 건너뜁니다)'))return;
+  setMsg('목록 수집 중…');
+  try{const r=await api('/api-admin/v1/ingestion/collect',{method:'POST'});
+    setMsg('목록 '+nf(r.fetched)+'건, 새로 수집 시작 '+nf(r.created)+'건'+(r.rejected.length?', 저장하지 못함 '+r.rejected.length+'건':''));loadIngestion();}
+  catch(e){setMsg('목록 수집 실패: '+e.message);}
 }
 
 </script>

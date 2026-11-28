@@ -22,7 +22,7 @@ import modi.backend.ingestion.domain.port.ExhibitionCatalogClient;
  * 역순 스캔 없이 정순으로 읽게 한다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionPopularityIndexTest {
 
 	@Autowired

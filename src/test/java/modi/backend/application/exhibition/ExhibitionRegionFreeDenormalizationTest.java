@@ -47,7 +47,7 @@ import modi.backend.support.time.AppTime;
  * "검색 결과 수와 실제 목록이 다르다" 또는 "서울로 걸렀는데 경기라고 적혀 있다"로 나타난다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionRegionFreeDenormalizationTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);
