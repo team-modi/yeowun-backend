@@ -28,7 +28,7 @@ import modi.backend.domain.exhibition.genre.GenreProvider;
  * {@link ExhibitionCatalogClient}는 목으로 두어 부팅 동기화가 외부 공공데이터를 건드리지 않게 한다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionGenreWriteTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

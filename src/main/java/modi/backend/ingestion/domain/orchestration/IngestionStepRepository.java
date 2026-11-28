@@ -20,7 +20,8 @@ public interface IngestionStepRepository {
 	/** 지시 자리를 기다리는 단계의 전시 id(오래된 순). */
 	List<String> findAwaitingCapacityExternalIds(StepType stepType, LocalDateTime now, int limit);
 
-	List<IngestionStep> findByStatus(StepStatus status, int limit);
+	/** 상태별 단계 행(갱신이 오래된 순). page는 0부터. */
+	List<IngestionStep> findByStatus(StepStatus status, int page, int size);
 
 	/** 단계 × 상태별 행 수(진행 현황). */
 	List<StepCount> countByStepAndStatus();

@@ -32,7 +32,7 @@ import tools.jackson.databind.ObjectMapper;
  *   - 테스트에서 새로 만들면 운영 설정(JavaTime 등)과 어긋나 검증이 무의미해짐
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionCacheSerializationTest {
 
 	@Autowired

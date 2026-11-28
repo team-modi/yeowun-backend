@@ -1,8 +1,10 @@
 package modi.backend.ingestion.infra.collect;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -22,4 +24,6 @@ public interface CollectRunJpaRepository extends JpaRepository<CollectRun, Local
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select r from CollectRun r where r.runDate = :runDate")
 	Optional<CollectRun> findForUpdate(@Param("runDate") LocalDate runDate);
+
+	List<CollectRun> findAllByOrderByRunDateDesc(Pageable pageable);
 }

@@ -35,7 +35,7 @@ import modi.backend.support.time.AppTime;
  */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-		properties = "app.exhibition.enrich.scheduling-enabled=false")
+		properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionCountRoutingBootTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

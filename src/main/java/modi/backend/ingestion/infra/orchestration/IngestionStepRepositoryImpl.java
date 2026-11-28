@@ -3,7 +3,7 @@ package modi.backend.ingestion.infra.orchestration;
 import java.time.LocalDateTime;
 import java.util.List;
 
-import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Repository;
 
 import lombok.RequiredArgsConstructor;
@@ -39,8 +39,8 @@ public class IngestionStepRepositoryImpl implements IngestionStepRepository {
 	}
 
 	@Override
-	public List<IngestionStep> findByStatus(StepStatus status, int limit) {
-		return jpaRepository.findByStatusOrderByUpdatedAt(status, Limit.of(limit));
+	public List<IngestionStep> findByStatus(StepStatus status, int page, int size) {
+		return jpaRepository.findByStatusOrderByUpdatedAtAscExternalIdAscStepTypeAsc(status, PageRequest.of(page, size));
 	}
 
 	@Override

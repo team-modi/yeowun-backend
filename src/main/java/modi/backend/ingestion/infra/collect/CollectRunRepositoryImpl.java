@@ -1,8 +1,10 @@
 package modi.backend.ingestion.infra.collect;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Repository;
 
 import lombok.RequiredArgsConstructor;
@@ -25,5 +27,10 @@ public class CollectRunRepositoryImpl implements CollectRunRepository {
 	@Override
 	public Optional<CollectRun> findForUpdate(LocalDate runDate) {
 		return jpaRepository.findForUpdate(runDate);
+	}
+
+	@Override
+	public List<CollectRun> findRecent(int page, int size) {
+		return jpaRepository.findAllByOrderByRunDateDesc(PageRequest.of(page, size));
 	}
 }

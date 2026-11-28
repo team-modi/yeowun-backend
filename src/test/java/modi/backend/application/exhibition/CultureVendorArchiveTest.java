@@ -1,242 +1,142 @@
 package modi.backend.application.exhibition;
 
-import modi.backend.ingestion.infra.culture.KoreaCultureDto;
-import modi.backend.ingestion.application.ExhibitionIngestionOrchestrator;
-import modi.backend.ingestion.application.culture.ExhibitionKoreaCultureService;
-import modi.backend.ingestion.domain.SyncTrigger;
-
+import static modi.backend.ingestion.domain.step.StepType.DETAIL_COLLECTION;
+import static modi.backend.ingestion.support.IngestionFixtures.status;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.BDDMockito.given;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-import modi.backend.TestcontainersConfiguration;
-import modi.backend.domain.exhibition.catalog.CatalogDetailData;
-import modi.backend.ingestion.domain.data.CatalogExhibitionData;
-import modi.backend.ingestion.domain.data.CatalogPage;
-import modi.backend.ingestion.domain.snapshot.CultureListSnapshot;
-import modi.backend.ingestion.domain.outbox.OutboxMessage;
-import modi.backend.ingestion.domain.outbox.OutboxMessageRepository;
-import modi.backend.ingestion.domain.outbox.OutboxMessageStatus;
-import modi.backend.ingestion.domain.outbox.IngestionEventType;
-import modi.backend.ingestion.infra.snapshot.CultureListSnapshotJpaRepository;
-import modi.backend.ingestion.domain.port.ExhibitionCatalogClient;
 import modi.backend.domain.exhibition.catalog.ExhibitionCategory;
-import modi.backend.domain.exhibition.catalog.ExhibitionErrorCode;
 import modi.backend.domain.exhibition.catalog.ExhibitionRegion;
 import modi.backend.domain.exhibition.catalog.ExhibitionRepository;
-import modi.backend.support.error.CoreException;
+import modi.backend.ingestion.application.CollectFacade;
+import modi.backend.ingestion.domain.data.CatalogExhibitionData;
+import modi.backend.ingestion.domain.snapshot.CultureListSnapshot;
+import modi.backend.ingestion.infra.snapshot.CultureListSnapshotJpaRepository;
+import modi.backend.ingestion.support.FakeExternalApis;
+import modi.backend.ingestion.support.IngestionDriver;
+import modi.backend.ingestion.support.IngestionIntegrationTest;
 
 /**
- * 벤더층 <b>원본 적재 병행</b>(이관 3단계) 통합 검증(@SpringBootTest + Testcontainers-MySQL).
+ * 벤더층 <b>목록 원본 적재</b> 통합 검증. 목록 수집은 원천이 준 목록 행을 목록 스냅샷({@code culture_list_snapshot})에
+ * 그대로 남기고, 그 뒤 단계(상세, 장르와 영업시간, 정규화 및 저장)가 등록을 맡는다.
  * <p>
- * 이 테스트가 필요한 이유는 2단계-a(쓰기 이중화)와 같다: 이 단계는 <b>읽기를 바꾸지 않으므로</b> 설계상 기존 테스트
- * 전부에 보이지 않는다 — 원본 적재가 통째로 no-op가 돼도 응답도 exhibitions도 그대로라 다른 테스트는 전부 green이다.
- * 즉 "새 테이블에 실제로 쓰였는가"를 보는 테스트가 없으면 이 단계는 검증되지 않은 채로 남는다.
- * <p>
- * 함께 지키는 것: 원본 적재가 <b>기존 동기화 동작을 바꾸지 않아야</b> 한다(적재 건수·상세 완성·기간 스킵·실패 연기).
+ * 이 적재는 <b>읽기를 바꾸지 않으므로</b> 다른 테스트에 보이지 않는다 — 원본 적재가 통째로 no-op가 돼도 응답은 그대로다.
+ * 함께 지키는 것: 뒤 단계의 실패나 등록 거절이 <b>목록 원본을 지우지 않는다</b>(층이 서로를 막지 않는다).
  * 그래서 매 경로에서 벤더층과 도메인층을 함께 단언한다.
  */
-@Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
-class CultureVendorArchiveTest {
+class CultureVendorArchiveTest extends IngestionIntegrationTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);
 
 	@Autowired
-	ExhibitionIngestionOrchestrator ingestionOrchestrator;
+	CollectFacade collect;
+
+	@Autowired
+	IngestionDriver driver;
 
 	@Autowired
 	ExhibitionRepository exhibitionRepository;
 
 	@Autowired
-	modi.backend.infra.exhibition.catalog.ExhibitionDetailJpaRepository exhibitionDetailRepository;
-
-	@Autowired
 	CultureListSnapshotJpaRepository cultureListSnapshotRepository;
 
-
-	@Autowired
-	OutboxMessageRepository outboxMessageRepository;
-
-	@Autowired
-	ExhibitionKoreaCultureService cultureService;
-
-	@MockitoBean
-	ExhibitionCatalogClient exhibitionCatalogClient;
-
 	@Test
-	@DisplayName("동기화 — 목록 원본이 벤더층에 적재된다(도메인 적재와 병행)")
-	void syncCatalog_목록원본_적재() {
+	@DisplayName("목록 수집 — 목록 원본이 벤더층에 적재되고, 단계를 다 마치면 전시가 등록된다")
+	void collect_목록원본_적재() {
 		String externalId = nextId();
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt())).willReturn(listData(List.of(listData(externalId, "원본 적재 전시"))));
-		given(exhibitionCatalogClient.fetchDetail(externalId)).willReturn(detailData());
+		faults.answerCatalog(List.of(listData(externalId, "원본 적재 전시")));
 
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
-		drainPipeline(); // 상세 해소 → 장르 분류 → 승격(ADR-10 — 전시는 게이트를 채워야 나타난다)
+		collect.collect();
 
-		// 도메인층 — 파이프라인을 다 태우면 기존처럼 전시가 나타난다.
-		assertThat(exhibitionRepository.findByExternalId(externalId)).isPresent();
 		// 벤더층 — CatalogExhibitionData가 그대로 적재된다(별도 verbatim 어휘 없음).
 		CultureListSnapshot row = listRow(externalId);
 		assertThat(row.getTitle()).isEqualTo("원본 적재 전시");
 		assertThat(row.getPlace()).isEqualTo("시립미술관");
 		assertThat(row.getFirstSeenAt()).isNotNull();
 		assertThat(row.getLastSeenAt()).isEqualTo(row.getFirstSeenAt());
+
+		driver.runUntilQuiet();
+
+		// 도메인층 — 단계를 다 마치면 전시가 나타난다.
+		assertThat(exhibitionRepository.findByExternalId(externalId)).isPresent();
 	}
 
 	@Test
-	@DisplayName("재동기화(값 동일) — 행을 늘리지 않고 last_seen_at만 갱신한다(UK 멱등, first_seen_at 보존)")
-	void syncCatalog_재동기화_멱등() {
+	@DisplayName("다시 수집 — 원천이 값을 바꿔 보내도 행을 늘리지 않고 처음 적재한 행을 그대로 둔다(새 전시만 쓴다)")
+	void collect_재수집_첫행유지() {
 		String externalId = nextId();
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt())).willReturn(listData(List.of(listData(externalId, "멱등 전시"))));
-		given(exhibitionCatalogClient.fetchDetail(externalId)).willReturn(detailData());
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
+		faults.answerCatalog(List.of(listData(externalId, "처음 제목")));
+		collect.collect();
 		CultureListSnapshot first = listRow(externalId);
-		java.time.LocalDateTime firstSeen = first.getFirstSeenAt();
+		LocalDateTime firstSeen = first.getFirstSeenAt();
 
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
+		faults.answerCatalog(List.of(listData(externalId, "원천이 고친 제목")));
 
+		assertThat(collect.collect().created()).isZero();
 		CultureListSnapshot row = listRow(externalId); // 조회 자체가 UK 1행을 전제한다(2행이면 여기서 깨진다)
-		assertThat(row.getId()).isEqualTo(first.getId()); // 새 행이 아니라 같은 행
-		assertThat(row.getFirstSeenAt()).isEqualTo(firstSeen); // 처음 본 시각은 불변
-		assertThat(row.getTitle()).isEqualTo("멱등 전시"); // 값이 같으니 필드도 그대로
-		assertThat(row.getLastSeenAt()).isAfterOrEqualTo(firstSeen); // "이번에도 있었다"는 갱신된다
+		assertThat(row.getId()).isEqualTo(first.getId());
+		assertThat(row.getFirstSeenAt()).isEqualTo(firstSeen);
+		assertThat(row.getTitle()).isEqualTo("처음 제목");
 	}
 
 	@Test
-	@DisplayName("원천이 값을 정정하면 적재 필드가 갱신된다(행 단위 변경 감지 — 해시 없이 필드 비교로)")
-	void syncCatalog_원천정정_필드갱신() {
-		String externalId = nextId();
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt())).willReturn(listData(List.of(listData(externalId, "정정 전 제목"))));
-		given(exhibitionCatalogClient.fetchDetail(externalId)).willReturn(detailData());
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
-		assertThat(listRow(externalId).getTitle()).isEqualTo("정정 전 제목");
-
-		// 원천이 같은 external_id의 내용을 고쳐 보냈다.
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt())).willReturn(listData(List.of(listData(externalId, "정정 후 제목"))));
-
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
-
-		assertThat(listRow(externalId).getTitle()).isEqualTo("정정 후 제목"); // 필드가 정정값으로 덮인다
-	}
-
-	@Test
-	@DisplayName("조기 종료 판정 — 스냅샷에 다 있으면 true, 하나라도 없으면 false(전량 known일 때만 멈춘다)")
-	void allSnapshotted_전량있을때만_true() {
-		String known1 = nextId();
-		String known2 = nextId();
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt()))
-				.willReturn(listData(List.of(listData(known1, "아는 전시 1"), listData(known2, "아는 전시 2"))));
-		given(exhibitionCatalogClient.fetchDetail(any())).willReturn(detailData());
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL); // 두 건이 스냅샷에 남는다
-
-		// 스냅샷 기준이라 draft 단계(승격 전)여도 "아는 것"이다 — exhibitions 기준이면 여기서 false가 났다.
-		assertThat(cultureService.allSnapshotted(List.of(known1, known2))).isTrue();
-		assertThat(cultureService.allSnapshotted(List.of(known1, "NEVER-SEEN"))).isFalse();
-		assertThat(cultureService.allSnapshotted(List.of())).isFalse(); // 빈 페이지로는 멈추지 않는다
-	}
-
-	@Test
-	@DisplayName("기간이 불량해 도메인 적재에서 스킵되는 항목도 원본은 남긴다(원본은 도메인 유효성과 무관하다)")
-	void syncCatalog_기간불량도_원본은_적재() {
+	@DisplayName("기간이 뒤집혀 등록되지 않는 전시도 목록 원본은 남긴다(원본은 도메인 유효성과 무관하다)")
+	void collect_기간불량도_원본은_적재() {
 		String externalId = nextId();
 		LocalDate today = LocalDate.now();
-		// 종료일 < 시작일 — 도메인 불변식 위반이라 exhibitions엔 적재되지 않는다.
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt())).willReturn(listData(List.of(new CatalogExhibitionData(externalId,
-				"역전 기간 전시", "장소", today, today.minusDays(1), ExhibitionRegion.SEOUL, ExhibitionCategory.PAINTING,
-				null, null, "기관", null, null, null, "전시", "서울"))));
+		// 종료일 < 시작일 — 도메인 불변식 위반이라 정규화가 등록하지 않는다.
+		faults.answerCatalog(List.of(new CatalogExhibitionData(externalId, "역전 기간 전시", "장소", today,
+				today.minusDays(1), ExhibitionRegion.SEOUL, ExhibitionCategory.PAINTING, null, null, "기관", null, null,
+				null, "전시", "서울")));
 
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
+		collect.collect();
+		driver.runUntilQuiet();
 
-		assertThat(exhibitionRepository.findByExternalId(externalId)).isEmpty(); // 도메인은 스킵
+		assertThat(exhibitionRepository.findByExternalId(externalId)).isEmpty(); // 도메인은 등록하지 않는다
 		assertThat(listRow(externalId).getTitle()).isEqualTo("역전 기간 전시"); // 원천이 뭐라고 했는지는 남는다
 	}
 
 	@Test
-	@DisplayName("상세 조회가 예외면 상세 벤더 행은 없고, 목록 원본은 남는다(층이 서로를 막지 않는다)")
-	void syncCatalog_상세예외_목록원본은_남음() {
+	@DisplayName("상세 조회가 다시 해도 같은 실패면 상세 단계는 중단되고, 목록 원본은 남고 전시는 등록되지 않는다")
+	void collect_상세영구실패_목록원본은_남음() {
 		String externalId = nextId();
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt()))
-				.willReturn(listData(List.of(listData(externalId, "상세 없는 전시"))));
-		// detail2 빈 응답은 이제 예외다 — "목록 이후 원천에서 삭제됨"을 뜻한다(실측 근거, 사용자 결정).
-		given(exhibitionCatalogClient.fetchDetail(externalId)).willThrow(
-				new CoreException(ExhibitionErrorCode.EXTERNAL_API_UNAVAILABLE, "외부 전시 API 상세 없음"));
+		faults.answerCatalog(List.of(listData(externalId, "상세 없는 전시")));
+		faults.fail(externalId, DETAIL_COLLECTION, 1, FakeExternalApis.Kind.NON_RETRYABLE);
 
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
-		drainPipeline();
+		collect.collect();
+		driver.runUntilQuiet();
 
-		// 상세 스냅샷 적재는 어댑터(CultureCatalogReader)로 내려가 여기(목 포트)에선 관측되지 않는다
-		// — 적재 자체는 CultureExhibitionClientTest가 본다. 여기선 목록 원본이 상세와 무관하게 남는지만 본다.
+		assertThat(status(jdbc, externalId, DETAIL_COLLECTION)).isEqualTo("HALTED");
 		assertThat(listRow(externalId).getTitle()).isEqualTo("상세 없는 전시");
-		// 게이트를 못 채웠으므로 승격되지 않는다(예전엔 "확인 완료" 표식으로 승격됐다).
 		assertThat(exhibitionRepository.findByExternalId(externalId)).isEmpty();
 	}
 
 	@Test
-	@DisplayName("상세 호출 실패 — 메시지가 RETRYABLE로 남아 durable 재시도되고, 전시는 게이트 전이라 나타나지 않는다")
-	void syncCatalog_상세실패_메시지재시도() {
+	@DisplayName("상세 호출 실패 — 상세 단계가 재시도를 기다리고, 전시는 아직 나타나지 않으며, 목록 원본은 남는다")
+	void collect_상세실패_재시도대기() {
 		String externalId = nextId();
-		given(exhibitionCatalogClient.isConfigured()).willReturn(true);
-		given(exhibitionCatalogClient.fetchPage(any(), anyInt()))
-				.willReturn(listData(List.of(listData(externalId, "상세 실패 전시"))));
-		given(exhibitionCatalogClient.fetchDetail(externalId))
-				.willThrow(new CoreException(ExhibitionErrorCode.EXTERNAL_API_UNAVAILABLE, "외부 전시 API 호출 실패"));
+		faults.answerCatalog(List.of(listData(externalId, "상세 실패 전시")));
+		faults.fail(externalId, DETAIL_COLLECTION, 1, FakeExternalApis.Kind.RETRYABLE);
 
-		ingestionOrchestrator.syncCatalog(SyncTrigger.MANUAL);
-		// 스테이징은 성공하고(목록 외 외부 호출 0 — 상세 실패가 sync를 못 막는다), FETCH_DETAIL 메시지가 함께 남는다.
-		OutboxMessage message = outboxMessageRepository
-				.findByMessageTypeAndTargetKey(IngestionEventType.DRAFT_STAGED, externalId).orElseThrow();
-		assertThat(message.getStatus()).isEqualTo(OutboxMessageStatus.PENDING);
+		collect.collect();
+		driver.runUntilQuiet(); // 시계를 돌리지 않으니 재시도 시각 전에서 멈춘다
 
-		ingestionOrchestrator.consumeDetailFetch(); // 소비에서 상세 조회가 실패한다
-
-		// 실패는 아웃박스 상태로 남고(RETRYABLE — 회복 후 재시도), 전시는 게이트를 못 채워 나타나지 않는다.
-		assertThat(outboxMessageRepository.findByMessageTypeAndTargetKey(IngestionEventType.DRAFT_STAGED, externalId)
-				.orElseThrow().getStatus()).isEqualTo(OutboxMessageStatus.FAILED_RETRYABLE);
+		assertThat(status(jdbc, externalId, DETAIL_COLLECTION)).isEqualTo("RETRY_WAITING");
 		assertThat(exhibitionRepository.findByExternalId(externalId)).isEmpty();
-		// 목록 원본은 상세 실패와 무관하게 남는다(층이 서로를 막지 않는다).
-		assertThat(listRow(externalId)).isNotNull();
-	}
-
-	/**
-	 * 목록 수집 결과 래퍼 — 포트가 이제 "원천이 말한 총 건수·절단 여부"까지 돌려준다(이관 5단계, ingestion_run이 채울 값).
-	 * 이 테스트들의 관심사가 아니라 아이템만 담고 totalCount는 수집 수와 같게 둔다(= 절단 없음).
-	 */
-	private static CatalogPage listData(java.util.List<CatalogExhibitionData> items) {
-		return new CatalogPage(items, items.size());
+		assertThat(listRow(externalId).getTitle()).isEqualTo("상세 실패 전시");
 	}
 
 	private String nextId() {
 		return "VENDOR-" + SEQ.getAndIncrement();
 	}
-
-	/** 아웃박스 소비으로 파이프라인 완주 — 상세 해소(장르 체인) → 분류(테스트 기본 mock — 결정적) → 승격. */
-	private void drainPipeline() {
-		ingestionOrchestrator.consumeDetailFetch();
-		ingestionOrchestrator.consumeGenreClassification();
-		ingestionOrchestrator.consumePromotion(); // 승격 소비(ADR-12)
-	}
-
 
 	/** 목록 수집 1건 — 벤더 스냅샷도 이 record에서 적재된다(별도 verbatim 어휘 없음). */
 	private CatalogExhibitionData listData(String externalId, String title) {
@@ -246,14 +146,7 @@ class CultureVendorArchiveTest {
 				"서울");
 	}
 
-	/** 상세 응답 1건 — 스냅샷은 이 원문을 그대로 적재하고, 도메인 값은 toDetail()이 만든다. */
-	private KoreaCultureDto.Detail2Response.Item detailData() {
-		return new KoreaCultureDto.Detail2Response.Item("SEQ", null, null, null, null, null, null, null, null, null,
-				"무료", "<p>설명</p>", null, null, null, null, "서울시 종로구", "PLACE-1");
-	}
-
 	private CultureListSnapshot listRow(String externalId) {
 		return cultureListSnapshotRepository.findByExternalId(externalId).orElseThrow();
 	}
-
 }

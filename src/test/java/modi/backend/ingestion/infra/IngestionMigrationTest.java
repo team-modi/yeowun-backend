@@ -34,7 +34,7 @@ import modi.backend.ingestion.domain.port.ExhibitionCatalogClient;
  * </ul>
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 @Transactional
 class IngestionMigrationTest {
 

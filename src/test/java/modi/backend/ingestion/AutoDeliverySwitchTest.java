@@ -46,11 +46,6 @@ class AutoDeliverySwitchTest extends IngestionIntegrationTest {
 			CollectScheduler.class);
 	private static final String KEY = "app.ingestion.messaging.auto-delivery";
 
-	/** 새 경로가 아닌 v1 스케줄러와 릴레이. v1 삭제 커밋(C4)에서 함께 지운다. */
-	private static final Set<String> V1_LOOPS = Set.of("modi.backend.ingestion.interfaces.ExhibitionSyncScheduler",
-			"modi.backend.ingestion.interfaces.ExhibitionOutboxRelay",
-			"modi.backend.ingestion.interfaces.ExhibitionOutboxCleanupScheduler");
-
 	@Autowired
 	ApplicationContext context;
 
@@ -97,7 +92,7 @@ class AutoDeliverySwitchTest extends IngestionIntegrationTest {
 		for (org.springframework.core.io.Resource resource : resolver.getResources(
 				"classpath*:modi/backend/ingestion/**/*.class")) {
 			String className = readers.getMetadataReader(resource).getClassMetadata().getClassName();
-			if (V1_LOOPS.contains(className) || className.contains("Test")) {
+			if (className.contains("Test")) {
 				continue;
 			}
 			Class<?> type = ClassUtils.resolveClassName(className, getClass().getClassLoader());

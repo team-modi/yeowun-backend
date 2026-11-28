@@ -22,8 +22,8 @@ import modi.backend.support.entity.BaseEntity;
  * {@code exhibitions.exhibition_place_id NOT NULL}을 지탱한다(ADR-05). 보강 필드(address/phone/place_url)는 상세가
  * 도착해야 채워지므로 Optional이다({@link #enrichDetail}).
  *
- * <p>{@link Exhibition}과는 {@code exhibition_place_id}로 이어진다(자식→부모 실제 FK). 영업시간·구글 원본은 이 전시장에
- * 1:1로 정렬된다({@link PlaceHours}·{@code GooglePlaceSnapshot}가 {@code exhibition_place_id}로 참조).
+ * <p>{@link Exhibition}과는 {@code exhibition_place_id}로 이어진다(자식→부모 실제 FK). 영업시간은 이 전시장에
+ * 1:1로 정렬된다({@link PlaceHours}가 {@code exhibition_place_id}로 참조).
  */
 @Entity
 @Table(name = "exhibition_place")

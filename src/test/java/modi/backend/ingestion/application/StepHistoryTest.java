@@ -4,6 +4,9 @@ import static modi.backend.ingestion.domain.step.StepType.DETAIL_COLLECTION;
 import static modi.backend.ingestion.domain.step.StepType.GENRE_CLASSIFICATION;
 import static modi.backend.ingestion.support.IngestionFixtures.listed;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -11,11 +14,14 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 import modi.backend.ingestion.domain.step.StepFailure;
 import modi.backend.ingestion.domain.step.StepResult;
 import modi.backend.ingestion.domain.step.StepType;
 import modi.backend.ingestion.support.IngestionIntegrationTest;
+import modi.backend.interfaces.admin.AdminSession;
 
 /** 어느 단계의 상태가 언제 왜 바뀌었는지(글 목표 2). */
 class StepHistoryTest extends IngestionIntegrationTest {
@@ -25,6 +31,12 @@ class StepHistoryTest extends IngestionIntegrationTest {
 
 	@Autowired
 	OrchestrationFacade orchestration;
+
+	@Autowired
+	WebApplicationContext context;
+
+	@Autowired
+	AdminSession adminSession;
 
 	@Test
 	void history_showsEveryTransitionWithTimeAndReason() {
@@ -68,6 +80,21 @@ class StepHistoryTest extends IngestionIntegrationTest {
 		orchestration.receiveResult(new StepResult("A1", GENRE_CLASSIFICATION, 9, StepFailure.permanent("old")));
 
 		assertThat(historyCount()).isEqualTo(before);
+	}
+
+	@Test
+	void adminApi_showsStepsAndHistoryTogether() throws Exception {
+		collect.register(listed("A1"));
+		orchestration.receiveResult(new StepResult("A1", DETAIL_COLLECTION, 1, StepFailure.permanent("404 gone")));
+
+		MockMvcBuilders.webAppContextSetup(context).build()
+				.perform(get("/api-admin/v1/ingestion/exhibitions/A1")
+						.header("X-Admin-Session", adminSession.issue("admin@yeowun.test")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.steps.length()").value(4))
+				.andExpect(jsonPath("$.data.history[1].stepType").value("DETAIL_COLLECTION"))
+				.andExpect(jsonPath("$.data.history[1].toStatus").value("HALTED"))
+				.andExpect(jsonPath("$.data.history[1].reason").value("404 gone"));
 	}
 
 	private void success(StepType stepType, int attemptNo) {

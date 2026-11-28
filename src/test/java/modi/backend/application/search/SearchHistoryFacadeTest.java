@@ -24,7 +24,7 @@ import modi.backend.support.error.ErrorType;
  * <b>10개를 넘기면 오래된 것이 정리되는지</b>를 못박는다 — 둘 중 하나만 빠져도 목록이 금방 무의미해진다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class SearchHistoryFacadeTest {
 
 	private static final AtomicInteger USER = new AtomicInteger(5_000);

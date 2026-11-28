@@ -167,7 +167,7 @@ app:
 
   # 전시 목록 수집 "요청 정책" — 무엇을 얼마나 가져올지. 접속 설정(public-data.culture)과 갈라 둔다:
   # 인프라는 외부와 맞닿아 대신 가져다주는 계층이지 수집 범위를 정하는 계층이 아니라, 이 값들은
-  # CatalogSynchronizer가 읽어 CatalogFetchCriteria로 어댑터에 내려보낸다.
+  # 수집 목록 어댑터(CultureCatalogAdapter)가 읽어 CatalogFetchCriteria로 문화정보원 클라이언트에 내려보낸다.
   ingestion:
     exhibition-catalog:
       realm: EXHIBITION       # 수집 분야(도메인 개념) — 원천 코드 D000으로의 번역은 어댑터가 한다
@@ -234,9 +234,6 @@ app:
   exhibition:
     demo-seed:
       enabled: ${EXHIBITION_DEMO_SEED:false}
-    # 전시 카탈로그 정기 동기화 스케줄. sync.cron 시각에 목록 동기화 + 상세 보강을 수행한다(기본 매일 자정).
-    sync:
-      cron: ${EXHIBITION_SYNC_CRON:0 0 1 * * *}
     # 조회수 랭킹(Redis Sorted Set). 원본은 Redis 날짜 버킷이고, 순위판은 5분마다 원본에서 다시 만든다.
     #   active-types: 기록·재계산할 순위판(RECENT_3D·DAILY·WEEKLY·TRENDING 중). 조회 1번에 순위판 수만큼 ZINCRBY.
     #   banner-type: 홈 배너가 읽을 순위판(active-types 안에 있어야 함). 알고리즘 교체는 이 값만 바꾼다.
@@ -246,26 +243,18 @@ app:
       rebuild-cron: ${EXHIBITION_RANKING_REBUILD_CRON:0 */5 * * * *}
     # 전시 장르 분류(ADR-11). classifier로 주 분류기를 고른다(구현들 빈 공존, 무중단 교체).
     #   mock(기본, develop·로컬·CI): 제목 해시 결정적 분류 — AI 호출·비용 0, provider=MOCK 계보.
-    #   gemini(운영 prod): 폴백 체인 = 1차 Gemini → 2차 OpenAI(각 1회 시도 — 호출 내 재시도·서킷브레이커 없음).
-    #     전 공급자 실패 시 폴백값 없이 예외 → 아웃박스 RETRYABLE(무기한) → draft 승격 대기.
+    #   gemini(운영 prod): 사용자 전시 분류는 폴백 체인 = 1차 Gemini → 2차 OpenAI(각 1회 시도 — 호출 내 재시도와 서킷브레이커 없음).
+    #     수집 장르 단계는 따로 짧은 재시도와 회로를 걸고 429나 회로 거절일 때만 OpenAI로 분류한다(app.ingestion.genre, resilience4j).
     #   openai.*: 2차 공급자 전용 버킷 — 감상문용 app.ai.*와 한도 분리(장르 백필이 감상문 한도를 안 태움).
     genre:
       classifier: ${GENRE_CLASSIFIER:mock}
       openai:
         api-key: ${OPENAPI_KEY:}
         model: ${GENRE_OPENAI_MODEL:gpt-5.4-nano}
-    # 공공데이터(CATALOG) 보강 — 목록 동기화는 목록 필드만 적재하므로 장르(분류)·상세2(price 등)를 이어서 채운다.
-    #   장르: 동기화(부팅 1회·매일 자정) "직후에만" 신규 적재분(미분류 행)을 배치로(배치당 AI 1콜) 분류한다.
-    #        별도 주기 백필 없음 — 동기화가 신규만 추가하므로 미분류 행 = 방금 추가된 전시(멱등, 신규 없으면 no-op).
-    #        부팅 분류는 데몬 스레드로 수행해 readiness/헬스체크를 막지 않는다.
-    #   상세(가격 등): 별도 백필 잡 없이 syncCatalog가 목록+상세를 한 패스로 받아 적재 시점에 함께 채운다(무료 섹션이 실제로 뜨게 하는 근본 값).
-    enrich:
-      genre-batch-size: ${ENRICH_GENRE_BATCH_SIZE:20}  # 60s 타임아웃 안에서 검증된 크기(키우면 ReadTimeout→랜덤 폴백 위험)
-      genre-max-batches-per-run: ${ENRICH_GENRE_MAX_BATCHES:3}  # 회당 소량 → 무료 RPM 안 넘김(대량 백로그는 다음 동기화가 이어서 소진)
     # 전시 영업시간(운영시간) — 구글 Places(New)로 place_addr를 조회해 exhibitions.operating_hours를 채운다.
     #   provider: 유료호출 게이팅. 기본 mock(로컬·CI·develop 0콜, 고정 샘플). 운영(main)만 google + GOOGLE_MAPS_API_KEY 주입.
-    #     google이라도 api-key가 비면 mock로 폴백(안전 기본값). 원본은 google_place_hours(매 실행 초기화 스테이징).
-    #   대상 선별: 주소 있고 미조회거나 refresh-after-days보다 오래된 전시만 → 매일 돌아도 스테디 상태 호출 ≈ 0(신규/만료만).
+    #     google이라도 api-key가 비면 mock로 폴백(안전 기본값). 원본은 place_hours_snapshot(수집 영업시간 단계).
+    #   대상 선별: 수집 영업시간 단계가 영업시간이 아직 없는 전시장만 조회한다 → 스테디 상태 호출 ≈ 0(새 전시장만).
     place-hours:
       provider: ${PLACE_HOURS_PROVIDER:mock}
       base-url: ${GOOGLE_MAPS_BASE_URL:https://places.googleapis.com}
@@ -273,20 +262,6 @@ app:
       language-code: ko
       region-code: KR
       timeout-seconds: ${GOOGLE_MAPS_TIMEOUT_SECONDS:10}      # 무응답 stall 시 스레드·커넥션 장기 점유 방지
-    # 전시 아웃박스(exhibition_outbox) — at-least-once 재시도 파이프라인(상세·장르·영업시간 재검증의 단일 상태머신, ADR-10).
-    #   메시지는 상태 변경과 같은 트랜잭션에서 적재되고(원자성), 상태가 DB에 남아 재시작 후에도 이어서 처리된다.
-    #   릴레이 = 스케줄 폴링(durable 엔진) + 커밋 직후 이벤트 드레인(글루 — 유실돼도 폴링이 줍는다).
-    #   재시도 분류: timeout/5xx/429=RETRYABLE(지수 백오프), 4xx/파싱실패=PERMANENT. 최대 시도 초과 시 승격(무한 재시도 방지).
-    outbox:
-      max-attempts: ${OUTBOX_MAX_ATTEMPTS:3}                 # 재시도 가능한 실패를 몇 번까지(초과 시 FAILED_PERMANENT)
-      base-backoff-seconds: ${OUTBOX_BASE_BACKOFF_SECONDS:60} # 지수 백오프 기준 간격(첫 재시도까지)
-      max-backoff-seconds: ${OUTBOX_MAX_BACKOFF_SECONDS:3600} # 백오프 상한(간격이 무한정 벌어지지 않게)
-      batch-size: ${OUTBOX_BATCH_SIZE:50}                    # 한 드레인에서 집는 메시지 수 상한
-      poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:43200000}
-      # 주간 정리(설계 §9): 보존 기간 경과 SUCCEEDED만 소량 배치 삭제(FAILED_PERMANENT 보존). 매주 일요일 03시.
-      purge-cron: ${OUTBOX_PURGE_CRON:0 0 3 * * SUN}
-      purge-retention-days: ${OUTBOX_PURGE_RETENTION_DAYS:7}
-      purge-batch-size: ${OUTBOX_PURGE_BATCH_SIZE:500}     # 릴레이 폴링 주기(ms) — durable 엔진의 심박
 
   # 리마인드(오늘의 여운) — 기록 작성 후 소환 대상이 되기까지의 경과 시간. 스케줄 발송이 아니라 조회 시점 판정(pull)이라
   #   이 값만 바꾸면 즉시 반영된다. 정식 기본 7d(운영 베타 한정 단축은 prod 프로파일 참고).
