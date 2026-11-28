@@ -58,9 +58,9 @@ public class StepExecutor {
 		try {
 			return performWith(worker, command, new ExternalApiCalls(externalApiCalls, clock, messageId, command));
 		} catch (ExternalApiException failure) {
-			throw new StepFailedException(failure.retryable()
-					? StepFailure.retryable(failure.getMessage())
-					: StepFailure.permanent(failure.getMessage()));
+			throw new StepFailedException(failure.held() ? StepFailure.held(failure.getMessage())
+					: failure.retryable() ? StepFailure.retryable(failure.getMessage())
+							: StepFailure.permanent(failure.getMessage()));
 		} catch (StepRejectedException rejected) {
 			throw new StepFailedException(StepFailure.permanent(rejected.getMessage()));
 		}

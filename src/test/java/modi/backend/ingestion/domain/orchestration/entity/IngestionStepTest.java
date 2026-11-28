@@ -22,6 +22,8 @@ class IngestionStepTest {
 	private static final LocalDateTime T0 = LocalDateTime.of(2026, 11, 20, 12, 0);
 	private static final StepPolicy POLICY = new StepPolicy(50, Duration.ofSeconds(30), Duration.ofSeconds(1), 3, 50);
 	private static final RetryBackoff NO_JITTER = new RetryBackoff(Duration.ofSeconds(5), Duration.ofMinutes(10), 0.0);
+	private static final RetryBackoff HOLD_60S = new RetryBackoff(Duration.ofSeconds(5), Duration.ofMinutes(10), 0.0,
+			Duration.ofSeconds(60));
 
 	@Test
 	void dispatch_raisesAttemptsAndAttemptNo_andSetsTimeout() {
@@ -86,6 +88,39 @@ class IngestionStepTest {
 			assertThat(outcome).isEqualTo(attempt < 3 ? FailureOutcome.RETRY_SCHEDULED : FailureOutcome.HALTED);
 		}
 		assertThat(step.getStatus()).isEqualTo(StepStatus.HALTED);
+	}
+
+	@Test
+	void heldFailure_givesTheAttemptBack_andWaitsForTheOpenDuration() {
+		// 회로가 열려 외부 API를 부르지 못한 지시는 시도 횟수에 넣지 않고 열림 시간 뒤에 다시 지시한다. 시도 번호는 지시마다 올라간다
+		IngestionStep step = dispatched();
+
+		FailureOutcome outcome = step.fail(1, StepFailure.held("detail CIRCUIT_OPEN"), T0, POLICY, HOLD_60S);
+
+		assertThat(outcome).isEqualTo(FailureOutcome.RETRY_SCHEDULED);
+		assertThat(step.getStatus()).isEqualTo(StepStatus.RETRY_WAITING);
+		assertThat(step.getAttemptCount()).isZero();
+		assertThat(step.getNextCheckAt()).isEqualTo(T0.plusSeconds(60));
+		assertThat(step.getLastError()).isEqualTo("detail CIRCUIT_OPEN");
+		step.dispatch(T0.plusSeconds(60), POLICY);
+		assertThat(step.getAttemptNo()).isEqualTo(2);
+		assertThat(step.getAttemptCount()).isEqualTo(1);
+	}
+
+	@Test
+	void heldFailures_doNotUseUpAttempts() {
+		IngestionStep step = IngestionStep.pending("A1", StepType.DETAIL_COLLECTION, T0);
+		for (int attempt = 1; attempt <= 5; attempt++) {
+			step.dispatch(T0, POLICY);
+			assertThat(step.fail(attempt, StepFailure.held("detail CIRCUIT_OPEN"), T0, POLICY, HOLD_60S))
+					.isEqualTo(FailureOutcome.RETRY_SCHEDULED);
+		}
+		step.dispatch(T0, POLICY);
+
+		assertThat(step.fail(6, StepFailure.retryable("503"), T0, POLICY, HOLD_60S))
+				.as("보류한 5번은 세지 않아 상한 3번 중 1번째 실패다").isEqualTo(FailureOutcome.RETRY_SCHEDULED);
+		assertThat(step.getAttemptCount()).isEqualTo(1);
+		assertThat(step.getAttemptNo()).isEqualTo(6);
 	}
 
 	@Test

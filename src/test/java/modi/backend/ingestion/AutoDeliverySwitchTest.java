@@ -128,6 +128,7 @@ class AutoDeliverySwitchTest extends IngestionIntegrationTest {
 					1));
 		}
 		return new IngestionPolicy(IngestionFlow.STANDARD, policies,
-				new RetryBackoff(java.time.Duration.ofSeconds(5), java.time.Duration.ofMinutes(1), 0.0));
+				new RetryBackoff(java.time.Duration.ofSeconds(5), java.time.Duration.ofMinutes(1), 0.0,
+						java.time.Duration.ofSeconds(60)));
 	}
 }

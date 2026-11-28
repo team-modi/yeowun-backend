@@ -23,7 +23,8 @@ public record IngestionProperties(
 	public record StepConfig(int workers, Duration timeout, Duration callTimeout, int maxAttempts, int maxInFlight) {
 	}
 
-	public record Backoff(Duration base, Duration max, double jitterRatio) {
+	/** @param hold 보류(회로 열림)한 단계를 다시 지시하기까지. 회로의 열림 시간과 같게 둔다(비우면 기동 때 실패) */
+	public record Backoff(Duration base, Duration max, double jitterRatio, Duration hold) {
 	}
 
 	public record Redispatch(Duration interval, int batchSize) {
@@ -41,7 +42,7 @@ public record IngestionProperties(
 			steps = Map.of();
 		}
 		if (backoff == null) {
-			backoff = new Backoff(Duration.ofSeconds(5), Duration.ofMinutes(10), 0.2);
+			backoff = new Backoff(Duration.ofSeconds(5), Duration.ofMinutes(10), 0.2, Duration.ofSeconds(60));
 		}
 		if (redispatch == null) {
 			redispatch = new Redispatch(Duration.ofSeconds(1), 100);
@@ -51,7 +52,7 @@ public record IngestionProperties(
 		}
 		if (collect == null) {
 			collect = new Collect(LocalTime.of(1, 0), Duration.ofMinutes(5), 8,
-					new Backoff(Duration.ofMinutes(1), Duration.ofMinutes(30), 0.2));
+					new Backoff(Duration.ofMinutes(1), Duration.ofMinutes(30), 0.2, null));
 		}
 	}
 }

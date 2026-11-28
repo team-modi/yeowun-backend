@@ -10,7 +10,9 @@ public record StepFailure(Kind kind, String reason) {
 		/** 다시 하면 나을 수 있음(외부 API 일시 장애, 한도 초과). */
 		RETRYABLE,
 		/** 다시 해도 같음(잘못된 요청, 등록 조건 미충족, 스냅샷 결손). */
-		PERMANENT
+		PERMANENT,
+		/** 보류: 회로가 열려 외부 API를 부르지 못함(대체할 API가 없는 호출). 시도 횟수를 쓰지 않고 열림 시간 뒤에 다시 지시한다. */
+		HELD
 	}
 
 	public static StepFailure retryable(String reason) {
@@ -19,6 +21,14 @@ public record StepFailure(Kind kind, String reason) {
 
 	public static StepFailure permanent(String reason) {
 		return new StepFailure(Kind.PERMANENT, reason);
+	}
+
+	public static StepFailure held(String reason) {
+		return new StepFailure(Kind.HELD, reason);
+	}
+
+	public boolean isHeld() {
+		return kind == Kind.HELD;
 	}
 
 	public boolean isRetryable() {

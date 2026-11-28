@@ -42,7 +42,7 @@ import modi.backend.ingestion.messaging.StreamReader;
 class IngestionEndToEndTest extends IngestionIntegrationTest {
 
 	/** 장르 단계의 응답 기한(app.ingestion.steps.genre-classification.timeout). */
-	private static final Duration GENRE_TIMEOUT = Duration.ofSeconds(90);
+	private static final Duration GENRE_TIMEOUT = Duration.ofSeconds(140);
 
 	@Autowired
 	CollectFacade collect;

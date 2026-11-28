@@ -33,7 +33,7 @@ import modi.backend.ingestion.domain.step.StepType;
  * 바꾸는 길은 루트를 거치는 것 하나다.
  *
  * <ul>
- *   <li>attempts는 재시도 예산이라 관리자 retry가 0으로 되돌린다</li>
+ *   <li>attempts는 재시도 예산이라 관리자 retry가 0으로 되돌린다. 회로가 열려 보류한 지시는 예산에서 빼 준다</li>
  *   <li>dispatch_no는 되돌리지 않는다. 늦게 온 실패가 지금 지시의 것인지 이 번호로만 가린다</li>
  *   <li>성공은 완료만 아니면 받는다. 늦은 성공도 스냅샷에 이미 쓰인 유효한 데이터다</li>
  * </ul>
@@ -137,6 +137,14 @@ public class IngestionStep {
 			return FailureOutcome.IGNORED;
 		}
 		lastError = truncate(failure.reason());
+		if (failure.isHeld()) {
+			// 회로가 열려 외부 API를 부르지 못한 지시는 시도 횟수에 넣지 않는다. 지시할 때 올린 것을 돌려주고, 회로가 확인 상태로
+			// 바뀔 시각(열림 시간 뒤)에 다시 지시한다. 시도 번호는 지시 때마다 그대로 올라간다
+			attemptCount--;
+			moveTo(StepStatus.RETRY_WAITING, lastError, now);
+			nextCheckAt = now.plus(backoff.hold());
+			return FailureOutcome.RETRY_SCHEDULED;
+		}
 		if (failure.isRetryable() && attemptCount < policy.maxAttempts()) {
 			moveTo(StepStatus.RETRY_WAITING, lastError, now);
 			nextCheckAt = now.plus(backoff.delay(attemptCount, jitterSeed()));

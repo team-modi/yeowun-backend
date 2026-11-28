@@ -30,8 +30,12 @@ public final class StepMessageMapper {
 		fields.put("attemptNo", Integer.toString(result.attemptNo()));
 		fields.put("success", Boolean.toString(result.isSuccess()));
 		if (!result.isSuccess()) {
-			fields.put("retryable", Boolean.toString(result.failure().isRetryable()));
+			fields.put("retryable", Boolean.toString(result.failure().isRetryable() || result.failure().isHeld()));
 			fields.put("error", result.failure().reason());
+			if (result.failure().isHeld()) {
+				// held를 모르는 서버(순차 배포 중)는 retryable로 읽는다
+				fields.put("held", "true");
+			}
 		}
 		return fields;
 	}
@@ -42,9 +46,10 @@ public final class StepMessageMapper {
 		if (Boolean.parseBoolean(fields.get("success"))) {
 			return new StepResult(fields.get("externalId"), stepType, attemptNo, null);
 		}
-		StepFailure failure = Boolean.parseBoolean(fields.get("retryable"))
-				? StepFailure.retryable(fields.get("error"))
-				: StepFailure.permanent(fields.get("error"));
+		String error = fields.get("error");
+		StepFailure failure = Boolean.parseBoolean(fields.get("held")) ? StepFailure.held(error)
+				: Boolean.parseBoolean(fields.get("retryable")) ? StepFailure.retryable(error)
+						: StepFailure.permanent(error);
 		return new StepResult(fields.get("externalId"), stepType, attemptNo, failure);
 	}
 }

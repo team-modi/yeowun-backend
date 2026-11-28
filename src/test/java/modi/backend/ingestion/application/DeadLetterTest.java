@@ -42,7 +42,7 @@ import modi.backend.ingestion.messaging.PayloadCodec;
 class DeadLetterTest extends IngestionIntegrationTest {
 
 	/** 상세 단계의 응답 기한(app.ingestion.steps.detail-collection.timeout). */
-	private static final Duration DETAIL_TIMEOUT = Duration.ofSeconds(95);
+	private static final Duration DETAIL_TIMEOUT = Duration.ofSeconds(305);
 
 	@Autowired
 	CollectFacade collect;

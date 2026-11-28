@@ -22,13 +22,16 @@ import modi.backend.ingestion.infra.culture.CultureExhibitionClient;
 @Configuration
 @EnableConfigurationProperties(PublicDataProperties.class)
 public class KoreaCultureInformationClientConfig {
+
+	/** 연결 수립 상한. 수집 단계의 call-timeout(시도마다 연결 + 응답 시간 초과)이 이 값으로 계산된다. */
+	public static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
     /**
      * 공공데이터 전시 API 통신용 RestClient 빈을 생성합니다.
      */
 	@Bean
 	public RestClient koreaCultureInformationClient(PublicDataProperties properties) {
         HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(3))
+                .connectTimeout(CONNECT_TIMEOUT)
                 .build();
 
 		JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);

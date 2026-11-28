@@ -31,7 +31,7 @@ class StepHistoryTest extends IngestionIntegrationTest {
 		LocalDateTime startedAt = clock.localNow();
 		collect.register(listed("A1"));
 		success(DETAIL_COLLECTION, 1);
-		clock.advance(Duration.ofSeconds(90));
+		clock.advance(Duration.ofSeconds(140));
 		orchestration.redispatchOverdueSteps();
 		clock.advance(Duration.ofSeconds(10));
 		orchestration.receiveResult(new StepResult("A1", GENRE_CLASSIFICATION, 2, StepFailure.retryable("503")));
@@ -41,10 +41,10 @@ class StepHistoryTest extends IngestionIntegrationTest {
 
 		assertThat(history(GENRE_CLASSIFICATION)).containsExactly(
 				"1 PENDING>DISPATCHED null 0",
-				"2 DISPATCHED>DISPATCHED TIMEOUT 90",
-				"2 DISPATCHED>RETRY_WAITING 503 100",
-				"3 RETRY_WAITING>DISPATCHED null 110",
-				"3 DISPATCHED>COMPLETED null 110");
+				"2 DISPATCHED>DISPATCHED TIMEOUT 140",
+				"2 DISPATCHED>RETRY_WAITING 503 150",
+				"3 RETRY_WAITING>DISPATCHED null 160",
+				"3 DISPATCHED>COMPLETED null 160");
 		assertThat(jdbc.queryForObject("select min(occurred_at) from ingestion_step_history", LocalDateTime.class))
 				.isEqualTo(startedAt);
 	}

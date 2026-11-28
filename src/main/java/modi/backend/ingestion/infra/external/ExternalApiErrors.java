@@ -9,6 +9,8 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClientException;
 
 import com.google.genai.errors.ApiException;
+
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import com.google.genai.errors.GenAiIOException;
 import com.openai.errors.OpenAIIoException;
 import com.openai.errors.OpenAIServiceException;
@@ -30,7 +32,10 @@ import modi.backend.ingestion.infra.culture.CultureVendorException;
  *       다시 하면 나을 수 있다</li>
  *   <li>거절: 429를 뺀 4xx, 키와 요청 오류 결과코드, 상세 항목이 없는 응답(원천에서 사라진 전시). 다시 해도 같다</li>
  *   <li>해석 실패: 응답 본문이 없거나 형식이 바뀌어 읽지 못함. 다시 해도 같다</li>
+ *   <li>회로 열림: 회로가 호출을 거절함. fallback이 없는 호출(상세)은 보류로 보고한다</li>
  * </ul>
+ * 재시도(@Retry 대상), 회로 집계, 보고가 모두 이 분류 하나를 쓴다({@link ExternalApiFailures}). 서버 장애만 다시 부르고 Breaker B가
+ * 세며, 호출 제한은 Breaker A(장르)만 센다. 일시 실패는 다시 부르지도 세지도 않고 오케스트레이터가 백오프 뒤 다시 지시한다.
  *
  * <p>Spring 7과 Jackson 3에서는 본문을 읽다 난 IOException도 HttpMessageNotReadableException 안에 들어온다
  * (RestClientException ← HttpMessageNotReadableException ← JacksonIOException ← SocketTimeoutException). 그래서 원인 사슬에
@@ -39,6 +44,7 @@ import modi.backend.ingestion.infra.culture.CultureVendorException;
 public final class ExternalApiErrors {
 
 	static final String UNREADABLE = "UNREADABLE_RESPONSE";
+	static final String CIRCUIT_OPEN = "CIRCUIT_OPEN";
 
 	/** 다시 해도 같은 결과코드: 데이터 없음, 요청 파라미터 오류, 서비스 없음, 접근 거부, 키 미등록, 키 기한 만료, 미등록 IP, 서명 없음. */
 	private static final Set<String> PERMANENT_RESULT_CODES = Set.of("03", "10", "11", "12", "20", "30", "31", "32",
@@ -51,6 +57,8 @@ public final class ExternalApiErrors {
 		TEMPORARY,
 		REJECTED,
 		UNREADABLE,
+		/** 회로가 호출을 거절함. fallback이 없는 호출(상세)은 보류로 보고해 시도 횟수를 쓰지 않는다. */
+		CIRCUIT_OPEN,
 		/** 외부 API 호출에서 난 실패가 아니다. 분류하지 않고 그대로 둔다. */
 		UNKNOWN
 	}
@@ -72,8 +80,15 @@ public final class ExternalApiErrors {
 			case TEMPORARY, SERVER -> new ExternalApiException(api + " " + detail(failure), true);
 			case REJECTED -> new ExternalApiException(api + " " + detail(failure), false);
 			case UNREADABLE -> new ExternalApiException(api + " " + UNREADABLE + ": " + detail(failure), false);
+			case CIRCUIT_OPEN -> ExternalApiException.held(api + " " + CIRCUIT_OPEN + ": " + failure.getMessage());
 			case UNKNOWN -> failure;
 		};
+	}
+
+	/** 장르의 fallback(OpenAI) 대상: Gemini가 호출 제한(429)이었거나 회로(A 또는 B)가 거절했다. */
+	static boolean needsFallback(Throwable failure) {
+		Failure kind = classify(failure);
+		return kind == Failure.RATE_LIMITED || kind == Failure.CIRCUIT_OPEN;
 	}
 
 	static Failure classify(Throwable failure) {
@@ -89,6 +104,9 @@ public final class ExternalApiErrors {
 
 	/** 이 예외 하나로 판정되면 그 분류, 아니면 null(원인을 더 본다). */
 	private static Failure decide(Throwable t) {
+		if (t instanceof CallNotPermittedException) {
+			return Failure.CIRCUIT_OPEN;
+		}
 		if (t instanceof CultureVendorException vendor) {
 			return switch (vendor.reason()) {
 				case NO_RESPONSE -> Failure.UNREADABLE;

@@ -14,6 +14,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import io.micrometer.observation.ObservationRegistry;
 import modi.backend.application.audit.ExternalApiCallLogRecorder;
 import modi.backend.domain.audit.ExternalApi;
@@ -56,6 +58,12 @@ class HttpExternalApiTest {
 			GenreInstruction.STANDARD, GenreKeyword.all(),
 			new GenreClassification("모네에서 세잔까지", "PAINTING", "인상주의 특별전", "예술의전당", null, "전시").toPromptText());
 
+	/** 분류만 보려고 보호(재시도, 회로) 없이 부른다. 재시도와 회로는 ExternalApiGuardTest가 설정 파일의 값으로 본다. */
+	private static final ExternalApiGuard UNGUARDED = ExternalApiGuard.of(
+			Retry.of("once", RetryConfig.custom().maxAttempts(1).build()));
+	private static final ExternalApiGuard UNGUARDED_WITH_FALLBACK = ExternalApiGuard.withFallback(
+			Retry.of("once", RetryConfig.custom().maxAttempts(1).build()));
+
 	private MockWebServer culture;
 	private MockWebServer gemini;
 	private MockWebServer openAi;
@@ -78,7 +86,7 @@ class HttpExternalApiTest {
 		CultureExhibitionClient cultureClient = new CultureExhibitionClient(
 				new KoreaCultureInformationClientConfig().koreaCultureInformationClient(cultureProperties),
 				new CultureApiErrorHandler(), cultureProperties);
-		detail = new CultureDetailAdapter(cultureClient, recorder, clock);
+		detail = new CultureDetailAdapter(cultureClient, recorder, clock, UNGUARDED);
 
 		GeminiProperties geminiProperties = new GeminiProperties(gemini.url("/").toString(), "key", "gemini-2.5-flash", 2L);
 		GenreOpenAiProperties openAiProperties = new GenreOpenAiProperties(openAi.url("/v1").toString(), "key",
@@ -88,7 +96,7 @@ class HttpExternalApiTest {
 				new GeminiClient(connections.genreGeminiChatModel(geminiProperties, ObservationRegistry.NOOP),
 						geminiProperties), "gemini-2.5-flash",
 				new OpenAiClient(connections.genreOpenAiChatModel(openAiProperties, ObservationRegistry.NOOP),
-						openAiProperties), "gpt-5.4-nano", recorder, clock);
+						openAiProperties), "gpt-5.4-nano", recorder, clock, UNGUARDED_WITH_FALLBACK);
 	}
 
 	@AfterEach

@@ -135,7 +135,7 @@ class ExhibitionIngestionTest {
 			policies.put(step, new StepPolicy(50, Duration.ofSeconds(30), Duration.ofSeconds(1), 3, 50));
 		}
 		return new IngestionPolicy(flow, policies,
-				new RetryBackoff(Duration.ofSeconds(5), Duration.ofMinutes(10), 0.0));
+				new RetryBackoff(Duration.ofSeconds(5), Duration.ofMinutes(10), 0.0, Duration.ofSeconds(60)));
 	}
 
 	private static DispatchCapacity capacity(long room) {

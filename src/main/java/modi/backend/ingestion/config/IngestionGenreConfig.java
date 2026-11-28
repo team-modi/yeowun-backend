@@ -9,6 +9,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.retry.RetryRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import modi.backend.application.audit.ExternalApiCallLogRecorder;
 import modi.backend.domain.exhibition.genre.GenreClassifier;
@@ -46,7 +48,8 @@ public class IngestionGenreConfig {
 	@Bean
 	public GenreClassifier ingestionGenreClassifier(@Value("${app.exhibition.genre.classifier:mock}") String classifier,
 			IngestionGenreProperties properties, GeminiProperties gemini, GenreOpenAiProperties openAi,
-			ObservationRegistry observationRegistry, ExternalApiCallLogRecorder callLogRecorder, Clock clock) {
+			ObservationRegistry observationRegistry, ExternalApiCallLogRecorder callLogRecorder, Clock clock,
+			RetryRegistry retries, CircuitBreakerRegistry breakers) {
 		if (!"gemini".equalsIgnoreCase(classifier)) {
 			return new MockGenreClassifier();
 		}
@@ -61,6 +64,6 @@ public class IngestionGenreConfig {
 				new GeminiClient(connections.genreGeminiChatModel(ingestionGemini, observationRegistry), ingestionGemini),
 				ingestionGemini.model(),
 				new OpenAiClient(connections.genreOpenAiChatModel(ingestionOpenAi, observationRegistry), ingestionOpenAi),
-				ingestionOpenAi.model(), callLogRecorder, clock);
+				ingestionOpenAi.model(), callLogRecorder, clock, retries, breakers);
 	}
 }

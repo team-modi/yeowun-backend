@@ -24,6 +24,10 @@ public record IngestionPolicy(IngestionFlow flow, Map<StepType, StepPolicy> step
 						.formatted(stepType, stepPolicy.worstWait(), stepPolicy.timeout()));
 			}
 		}
+		// 보류 대기가 0이면 회로가 열린 동안 보류한 단계를 재지시 주기(1초)마다 다시 지시한다.
+		if (backoff.hold().isZero()) {
+			throw new IllegalStateException("app.ingestion.backoff.hold must be positive (circuit open duration)");
+		}
 		stepPolicies = Map.copyOf(stepPolicies);
 	}
 
@@ -34,7 +38,8 @@ public record IngestionPolicy(IngestionFlow flow, Map<StepType, StepPolicy> step
 						config.maxInFlight())));
 		IngestionProperties.Backoff backoff = properties.backoff();
 		return new IngestionPolicy(flow, stepPolicies,
-				new RetryBackoff(backoff.base(), backoff.max(), backoff.jitterRatio()));
+				new RetryBackoff(backoff.base(), backoff.max(), backoff.jitterRatio(),
+						backoff.hold() == null ? Duration.ZERO : backoff.hold()));
 	}
 
 	/**
