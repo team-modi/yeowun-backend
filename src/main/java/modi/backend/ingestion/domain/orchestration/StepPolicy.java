@@ -7,7 +7,8 @@ import java.time.Duration;
  *
  * @param workers 서버 한 대가 이 단계에 쓰는 워커 수
  * @param timeout 응답 기한. 지나면 오케스트레이터가 다시 지시한다
- * @param callTimeout 한 건의 최악 처리 시간(외부 API 타임아웃의 합)
+ * @param callTimeout 워커 호출 한 번의 진짜 상한. 시도마다 연결 시간 초과와 응답 시간 초과를 다 쓰고, 그 사이 재시도 대기 최대와
+ *        fallback까지 더한 값
  * @param maxAttempts 시도 상한
  * @param maxInFlight 동시에 지시해 두는 전시 수의 상한(서버 전체)
  */

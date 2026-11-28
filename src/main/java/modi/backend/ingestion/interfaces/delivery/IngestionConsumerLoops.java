@@ -52,7 +52,7 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 
 	@Override
 	public void start() {
-		groups.ensureAll();
+		ensureGroups();
 		running = true;
 		String id = messaging.instanceId();
 		Duration block = messaging.consumer().block();
@@ -95,6 +95,18 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 	@Override
 	public boolean isRunning() {
 		return running;
+	}
+
+	/**
+	 * 그룹을 만들지 못해도(Redis가 기동 때 내려가 있음) 앱은 뜬다. 소비 루프는 1초마다 다시 읽고, 그때 그룹이 없으면 읽는 쪽이
+	 * NOGROUP을 보고 그룹을 만든다.
+	 */
+	private void ensureGroups() {
+		try {
+			groups.ensureAll();
+		} catch (RuntimeException failure) {
+			log.warn("수집 컨슈머 그룹을 만들지 못했습니다. 소비 루프가 다시 읽을 때 만듭니다.", failure);
+		}
 	}
 
 	private void every(Duration interval, Runnable task) {

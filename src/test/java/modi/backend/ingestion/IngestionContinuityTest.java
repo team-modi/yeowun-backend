@@ -1,6 +1,7 @@
 package modi.backend.ingestion;
 
 import static modi.backend.ingestion.domain.step.StepType.DETAIL_COLLECTION;
+import static modi.backend.ingestion.domain.step.StepType.GENRE_CLASSIFICATION;
 import static modi.backend.ingestion.domain.step.StepType.HOURS_COLLECTION;
 import static modi.backend.ingestion.domain.step.StepType.NORMALIZATION;
 import static modi.backend.ingestion.support.IngestionFixtures.listed;
@@ -88,16 +89,30 @@ class IngestionContinuityTest extends IngestionIntegrationTest {
 
 	@Test
 	void exhibitionSeenByV1_isNotStartedAgain_andItsSnapshotIsKept() {
-		CatalogExhibitionData seenByV1 = listed("CONT-OLD", "v1이 본 제목", "전시장 CONT-OLD");
-		tx.executeWithoutResult(status -> listSnapshots.save(CultureListSnapshot.first(seenByV1, V1_TIME)));
+		// 운영 첫 배포의 모양: v1이 목록 스냅샷을 남기고 코어 등록까지 끝낸 전시. 제목은 가짜 외부 API가 장르 호출을 전시 id로 세는 꼴이다
+		CatalogExhibitionData seenByV1 = listed("CONT-OLD", "전시 CONT-OLD", "전시장 CONT-OLD");
+		tx.executeWithoutResult(status -> {
+			listSnapshots.save(CultureListSnapshot.first(seenByV1, V1_TIME));
+			registrar.register(registration("CONT-OLD", "전시 CONT-OLD", "사진"), V1_TIME);
+		});
 		faults.answerCatalog(List.of(listed("CONT-OLD", "원천이 고친 제목", "전시장 CONT-OLD"), listed("CONT-NEW")));
 
 		assertThat(collect.collect().created()).isEqualTo(1);
+		driver.runUntilQuiet();
 
 		assertThat(jdbc.queryForList("select external_id from exhibition_ingestion", String.class))
 				.containsExactly("CONT-NEW");
 		assertThat(jdbc.queryForMap("select title, first_seen_at from culture_list_snapshot where external_id = 'CONT-OLD'"))
-				.containsEntry("title", "v1이 본 제목").containsEntry("first_seen_at", V1_TIME);
+				.containsEntry("title", "전시 CONT-OLD").containsEntry("first_seen_at", V1_TIME);
+		// 이미 등록된 전시는 외부 API를 한 번도 부르지 않고 커맨드도 내지 않는다. 새 전시는 끝까지 간다
+		assertThat(faults.callsOf("CONT-OLD", DETAIL_COLLECTION)).isZero();
+		assertThat(faults.callsOf("CONT-OLD", GENRE_CLASSIFICATION)).isZero();
+		assertThat(faults.callsOf("CONT-OLD", HOURS_COLLECTION)).isZero();
+		assertThat(jdbc.queryForObject("select count(*) from outbox where aggregate_id = 'CONT-OLD'", Integer.class))
+				.isZero();
+		assertThat(jdbc.queryForObject("select title from exhibitions where external_id = 'CONT-OLD'", String.class))
+				.isEqualTo("전시 CONT-OLD");
+		assertThat(status(jdbc, "CONT-NEW", NORMALIZATION)).isEqualTo("COMPLETED");
 	}
 
 	@Test
