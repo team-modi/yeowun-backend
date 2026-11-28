@@ -160,6 +160,10 @@ app:
     # 새 경로 전용 장르 AI 연결의 응답 시간 초과(사용자 전시가 쓰는 공유 연결 60초와 따로)
     genre:
       timeout: 10s
+    # 수집 알림(전시 등록됨, 처리 불가 메시지 보관됨). 커밋 뒤 다른 스레드에서 보낸다. 웹훅이 비면 로그로만 남긴다.
+    notification:
+      slack-webhook-url: ${INGESTION_SLACK_WEBHOOK_URL:}
+      retry: {max-retries: 3, delay: 1s, multiplier: 2}
 
   # 공공데이터 전시 API(한눈에보는문화정보조회서비스, data.go.kr 15138937) 접속 설정. (03_전시.md CATALOG 출처)
   # service-key: data.go.kr 일반 인증키. 공공데이터 오픈API 키라 저위험 + 재발급 가능해 yaml에 직접 둔다(팀 참고용).

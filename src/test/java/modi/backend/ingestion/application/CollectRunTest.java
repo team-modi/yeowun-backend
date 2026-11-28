@@ -22,6 +22,7 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import modi.backend.ingestion.domain.data.CatalogExhibitionData;
+import modi.backend.ingestion.support.IngestionDriver;
 import modi.backend.ingestion.support.IngestionIntegrationTest;
 
 /** 하루 한 번의 목록 수집. 정해진 시각에 앱이 없거나 목록 API가 실패해도 그날 안에 이어서 한다. */
@@ -32,6 +33,12 @@ class CollectRunTest extends IngestionIntegrationTest {
 
 	@Autowired
 	CollectFacade collect;
+
+	@Autowired
+	DeadLetterFacade deadLetters;
+
+	@Autowired
+	IngestionDriver driver;
 
 	@Autowired
 	TransactionTemplate tx;
@@ -154,6 +161,29 @@ class CollectRunTest extends IngestionIntegrationTest {
 		slowServer.shutdown();
 
 		assertThat(run()).as("늦게 실패한 첫 실행이 완료를 되돌리지 않는다").containsEntry("status", "COMPLETED");
+	}
+
+	@Test
+	void everyAttemptFails_isHaltedAndInDlq_andCanBeReprocessed() {
+		faults.failCatalog(100);
+		for (int i = 0; i < 8; i++) {
+			collect.collectIfDue();
+			clock.advance(Duration.ofMinutes(31));
+		}
+		assertThat(run()).containsEntry("status", "HALTED").containsEntry("attempt_count", 8);
+		assertThat(collect.collectIfDue()).isFalse();
+
+		driver.runUntilQuiet();
+		Map<String, Object> deadLetter = jdbc.queryForMap("select * from dead_letter");
+		assertThat(deadLetter).containsEntry("kind", "COLLECT_RUN").containsEntry("payload", "2026-11-26");
+
+		faults.clear();
+		faults.answerCatalog(exhibitions(3));
+		assertThat(deadLetters.reprocess(((Number) deadLetter.get("id")).longValue()))
+				.isEqualTo(DeadLetterFacade.ReprocessOutcome.RESUMED);
+		assertThat(run()).containsEntry("status", "PENDING").containsEntry("attempt_count", 0);
+		assertThat(collect.collectIfDue()).isTrue();
+		assertThat(run()).containsEntry("status", "COMPLETED").containsEntry("created", 3);
 	}
 
 	@Test
