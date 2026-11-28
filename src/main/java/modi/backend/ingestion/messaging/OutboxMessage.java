@@ -17,7 +17,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /** 나갈 메시지 한 건. 상태 변경과 같은 트랜잭션에 쓰여, 상태만 바뀌고 메시지는 안 나가는 일을 막는다. */
-@Entity(name = "MessagingOutboxMessage")
+@Entity
 @Table(name = "outbox")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)

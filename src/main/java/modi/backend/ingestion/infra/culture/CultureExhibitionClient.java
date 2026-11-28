@@ -59,7 +59,7 @@ public class CultureExhibitionClient implements ExhibitionCatalogClient {
 
 	/**
 	 * 목록 <b>한 페이지</b>를 가져온다 — 전송과 응답 검증만 한다.
-	 * 전체 순회도, 호출 감사도 {@link CultureCatalogReader}의 몫이다.
+	 * 전체 순회도, 호출 감사도 수집 목록 어댑터({@code CultureCatalogAdapter})의 몫이다.
 	 */
 	@Override
 	public CatalogPage fetchPage(CatalogFetchCriteria criteria, int page) {
