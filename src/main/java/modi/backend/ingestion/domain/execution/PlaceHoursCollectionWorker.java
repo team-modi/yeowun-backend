@@ -21,7 +21,7 @@ import modi.backend.ingestion.domain.snapshot.PlaceHoursSnapshot.Outcome;
 import modi.backend.ingestion.domain.snapshot.SnapshotRepository;
 import modi.backend.ingestion.domain.step.StepCommand;
 import modi.backend.ingestion.domain.step.StepType;
-import modi.backend.ingestion.infra.culture.CultureFieldCodec;
+import modi.backend.ingestion.domain.data.CultureFieldCodec;
 
 /**
  * 영업시간 수집(여운 전용 단계): 전시장 이름과 상세의 주소로 영업시간을 받아 영업시간 스냅샷(place_hours_snapshot)으로 저장한다.

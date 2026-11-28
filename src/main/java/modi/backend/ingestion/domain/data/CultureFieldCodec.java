@@ -1,4 +1,4 @@
-package modi.backend.ingestion.infra.culture;
+package modi.backend.ingestion.domain.data;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -8,13 +8,14 @@ import org.springframework.web.util.HtmlUtils;
 import modi.backend.support.text.HtmlTextExtractor;
 
 /**
- * 한눈에보는문화정보 응답 필드를 도메인 값으로 정제하는 <b>변환 규칙 모음</b>(infra 전용).
+ * 한눈에보는문화정보 응답 필드를 도메인 값으로 정제하는 <b>변환 규칙 모음</b>.
  *
- * <p>목록({@link KoreaCultureDto.Realm2ListResponse.Item})과 상세({@link KoreaCultureDto.Detail2Response.Item})가 <b>같은 규칙을
+ * <p>목록({@code KoreaCultureDto.Realm2ListResponse.Item})과 상세({@code KoreaCultureDto.Detail2Response.Item})가 <b>같은 규칙을
  * 공유</b>한다 — 각 record에 복사해 두면 "XML 이스케이프 원복" 같은 규칙이 두 벌이 되어 한쪽만 고치는 사고가 난다.
  *
- * <p>도메인이 아니라 여기 있는 이유: {@link HtmlUtils}(Spring)에 의존하고, 다루는 대상이 <b>이 벤더의 표기</b>
- * (YYYYMMDD 8자리·워드프레스 블록 HTML)이기 때문이다. 원천이 표기를 바꾸면 이 파일만 바뀐다.
+ * <p>수집 도메인에 두는 이유: 상세 스냅샷은 벤더 표기를 그대로 담고(ADR-13), 그 값을 평문으로 바꾸는 일은 스냅샷을 읽는 도메인
+ * (정규화, 장르와 영업시간 워커)과 응답 변환(infra)이 함께 한다. infra가 domain을 보는 방향이라 의존 방향이 맞다.
+ * 다루는 대상이 <b>이 벤더의 표기</b>(YYYYMMDD 8자리, 워드프레스 블록 HTML)라 원천이 표기를 바꾸면 이 파일만 바뀐다.
  */
 public final class CultureFieldCodec {
 

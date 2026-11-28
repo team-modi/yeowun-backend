@@ -17,7 +17,7 @@ import modi.backend.ingestion.domain.snapshot.CultureDetailSnapshot;
 import modi.backend.ingestion.domain.snapshot.SnapshotRepository;
 import modi.backend.ingestion.domain.step.StepCommand;
 import modi.backend.ingestion.domain.step.StepType;
-import modi.backend.ingestion.infra.culture.CultureFieldCodec;
+import modi.backend.ingestion.domain.data.CultureFieldCodec;
 
 /**
  * 장르 분류: 목록과 상세 스냅샷으로 AI 분류를 받아 장르 스냅샷(genre_snapshot)으로 저장한다. 상세 스냅샷이 있어야 한다.

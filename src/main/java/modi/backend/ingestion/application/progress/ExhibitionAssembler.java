@@ -11,7 +11,7 @@ import modi.backend.ingestion.domain.data.CatalogExhibitionData;
 import modi.backend.ingestion.domain.snapshot.CultureDetailSnapshot;
 import modi.backend.ingestion.domain.snapshot.CultureListSnapshot;
 import modi.backend.ingestion.domain.snapshot.GenreSnapshot;
-import modi.backend.ingestion.infra.culture.CultureFieldCodec;
+import modi.backend.ingestion.domain.data.CultureFieldCodec;
 import modi.backend.ingestion.infra.snapshot.CultureDetailSnapshotJpaRepository;
 import modi.backend.ingestion.infra.snapshot.CultureListSnapshotJpaRepository;
 import modi.backend.ingestion.infra.snapshot.GenreSnapshotJpaRepository;

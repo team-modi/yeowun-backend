@@ -10,7 +10,7 @@ import modi.backend.ingestion.domain.data.CatalogExhibitionData;
 import modi.backend.ingestion.domain.snapshot.CultureDetailSnapshot;
 import modi.backend.ingestion.domain.snapshot.CultureListSnapshot;
 import modi.backend.ingestion.domain.snapshot.GenreSnapshot;
-import modi.backend.ingestion.infra.culture.CultureFieldCodec;
+import modi.backend.ingestion.domain.data.CultureFieldCodec;
 
 /**
  * 정규화한 전시. 스냅샷 셋(목록, 상세, 장르)의 원문을 코어가 쓰는 값으로 다듬는다. 필드 매핑은 v1 어셈블러와 같다:
