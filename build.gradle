@@ -79,6 +79,10 @@ dependencies {
 	//   ChatClient(프롬프트 조립·호출·응답 추출을 한 줄로 잇는 상위 API). google-genai가 전이로 끌고 오지만
 	//   compile 클래스패스엔 안 올라와서 명시한다 — 우리가 직접 import하는 API라 명시가 맞다.
 	implementation 'org.springframework.ai:spring-ai-client-chat'
+	// 전시 수집 외부 호출 보호(@Retry, @CircuitBreaker). 어노테이션 방식이라 aspectj 스타터가 함께 필요하다.
+	//   판은 수집 구조를 검증한 ingestion-pipeline-lab과 같게 둔다(Boot 4 라인은 resilience4j-spring-boot4).
+	implementation 'org.springframework.boot:spring-boot-starter-aspectj'
+	implementation 'io.github.resilience4j:resilience4j-spring-boot4:2.4.0'
 	// OAuth 후 자체 JWT(access/refresh) 발급용
 
     // L1 로컬 캐시 — Caffeine. spring-boot-starter-cache는 CaffeineCacheManager(spring-context-support)를 끌어온다.
