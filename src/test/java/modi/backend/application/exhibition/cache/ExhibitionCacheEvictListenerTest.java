@@ -36,6 +36,8 @@ class ExhibitionCacheEvictListenerTest {
 
 	@Mock
 	private CacheManager cacheManager;
+	@Mock
+	private ExhibitionCacheStore exhibitionCacheStore;
 
 	@InjectMocks
 	private ExhibitionCacheEvictListener listener;

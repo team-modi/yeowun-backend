@@ -59,6 +59,11 @@ public final class ExhibitionResult {
 			this(content, nextCursor, hasNext, totalCount, List.of());
 		}
 
+		/** 전체 건수만 바꾼 같은 페이지. 목록과 전체 건수를 따로 읽어 합칠 때 쓴다. */
+		public ListPage withTotalCount(long newTotalCount) {
+			return new ListPage(content, nextCursor, hasNext, newTotalCount, itemCursors);
+		}
+
 		/** {@code index}번째 항목 다음부터 읽는 커서. 항목별 커서가 없으면 빈 값. */
 		public Optional<String> cursorAfter(int index) {
 			return index >= 0 && index < itemCursors.size()

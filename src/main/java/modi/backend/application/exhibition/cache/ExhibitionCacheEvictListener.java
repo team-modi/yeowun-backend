@@ -27,6 +27,7 @@ import modi.backend.support.cache.MyCache;
 public class ExhibitionCacheEvictListener {
 
 	private final CacheManager cacheManager;
+	private final ExhibitionCacheStore exhibitionCacheStore;
 
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
 	public void handle(ExhibitionAdminUpdatedEvent event) {
@@ -42,6 +43,9 @@ public class ExhibitionCacheEvictListener {
 	private void evictLists() {
 		for (MyCache list : ExhibitionCache.LISTS) {
 			cacheManager.evict(list, ExhibitionCache.ENTRY_KEY);
+		}
+		if (exhibitionCacheStore.isEnabled()) {
+			exhibitionCacheStore.evict(ExhibitionCacheKey.all()); // 키를 직접 지정해 한 번에 삭제
 		}
 	}
 }

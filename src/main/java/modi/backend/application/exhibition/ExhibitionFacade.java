@@ -4,11 +4,14 @@ import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import modi.backend.application.exhibition.cache.ExhibitionCache;
+import modi.backend.application.exhibition.cache.ExhibitionCacheKey;
+import modi.backend.application.exhibition.cache.ExhibitionCacheStore;
 import modi.backend.application.exhibition.cache.ExhibitionListCacheResolver;
 import modi.backend.application.exhibition.custom.ExhibitionCustomService;
 import modi.backend.application.exhibition.detail.ExhibitionDetailService;
 import modi.backend.application.exhibition.ranking.ExhibitionRankingService;
 import modi.backend.application.exhibition.list.ExhibitionListService;
+import modi.backend.domain.exhibition.catalog.ExhibitionSort;
 import modi.backend.support.cache.CacheManager;
 import modi.backend.support.cache.MyCache;
 import org.springframework.stereotype.Service;
@@ -33,6 +36,7 @@ public class ExhibitionFacade {
     private final ExhibitionDetailService exhibitionDetailService;
     private final ExhibitionCustomService exhibitionCustomService;
     private final CacheManager cacheManager;
+    private final ExhibitionCacheStore exhibitionCacheStore;
 
     /**
      * 지역 필터 그룹 목록(디자인 병합 칩).
@@ -60,6 +64,9 @@ public class ExhibitionFacade {
      *   - 여기 걸면 그 이득이 통째로 사라짐
      */
     public ExhibitionResult.ListPage search(ExhibitionCriteria.Search criteria) {
+        if (exhibitionCacheStore.isEnabled()) {
+            return searchWithRedisCache(criteria);
+        }
         Optional<MyCache> cache = ExhibitionListCacheResolver.resolve(criteria);
         if (cache.isEmpty()) {
             return exhibitionListService.search(criteria);
@@ -77,7 +84,59 @@ public class ExhibitionFacade {
      *   - 어떤 모양이 캐시 대상인지는 {@link ExhibitionListCacheResolver} 하나가 알고, 여기는 그 답을 옮기기만 함
      */
     public boolean servesFromCache(ExhibitionCriteria.Search criteria) {
+        if (exhibitionCacheStore.isEnabled()) {
+            return isCachedFirstPage(criteria) || isCachedSectionFirstPage(criteria);
+        }
         return cacheManager.isEnabled() && ExhibitionListCacheResolver.resolve(criteria).isPresent();
+    }
+
+    /**
+     * - Redis 캐시 경로(Look Aside). 캐시하는 것은 둘
+     *   - 필터 없는 탐색 첫 페이지: 정렬마다 키 하나(최신순, 종료 임박순, 인기순)
+     *   - 필터 없는 목록의 전체 건수: 키 하나. 정렬, 커서와 무관해 2페이지 이후도 같은 키를 쓴다
+     *
+     * - 전체 건수를 목록과 따로 캐시하는 이유
+     *   - 첫 페이지 응답에 넣어 함께 캐시하면 2페이지부터는 요청마다 COUNT 쿼리가 다시 돈다
+     *
+     * - 필터가 붙었거나 거리순이면 캐시를 타지 않고 한 트랜잭션에서 목록과 건수를 읽는다
+     *
+     * - 캐시에는 요청자를 지운 공용 결과만 담고, 북마크 여부는 꺼낸 뒤 덮어쓴다
+     *   - 캐시를 타지 않은 목록은 조립할 때 이미 요청자 기준이라 다시 덮어쓰지 않는다
+     *
+     * - 홈 섹션 첫 페이지는 스위치가 켜졌을 때만 캐시한다
+     *   - 섹션은 자기 조건의 건수를 가져 페이지와 건수를 한 키에 담는다
+     */
+    private ExhibitionResult.ListPage searchWithRedisCache(ExhibitionCriteria.Search criteria) {
+        if (isCachedSectionFirstPage(criteria)) {
+            ExhibitionResult.ListPage shared = exhibitionCacheStore.getOrLoad(
+                    ExhibitionCacheKey.section(criteria.section()), ExhibitionResult.ListPage.class,
+                    () -> exhibitionListService.search(anonymous(criteria)));
+            return exhibitionListService.personalize(shared, criteria.requesterId());
+        }
+        if (!criteria.isUnfiltered() || !ExhibitionSort.from(criteria.sort()).sortedByDatabase()) {
+            return exhibitionListService.search(criteria);
+        }
+        long totalCount = exhibitionCacheStore.getOrLoad(ExhibitionCacheKey.COUNT, Long.class,
+                () -> exhibitionListService.count(anonymous(criteria)).count());
+        if (!isCachedFirstPage(criteria)) {
+            return exhibitionListService.findPage(criteria).withTotalCount(totalCount);
+        }
+        ExhibitionResult.ListPage shared = exhibitionCacheStore.getOrLoad(
+                ExhibitionCacheKey.firstPage(criteria.sort()), ExhibitionResult.ListPage.class,
+                () -> exhibitionListService.findPage(anonymous(criteria)));
+        return exhibitionListService.personalize(shared.withTotalCount(totalCount), criteria.requesterId());
+    }
+
+    /** 필터 없는 탐색 첫 페이지(기본 크기, 커서 없음, DB가 정렬하는 정렬)인가. */
+    private static boolean isCachedFirstPage(ExhibitionCriteria.Search criteria) {
+        return criteria.isUnfiltered() && criteria.isPlainFirstPage()
+                && ExhibitionSort.from(criteria.sort()).sortedByDatabase();
+    }
+
+    /** 홈 섹션 첫 페이지(최신순 한 벌)이고 섹션 캐시가 켜져 있는가. */
+    private boolean isCachedSectionFirstPage(ExhibitionCriteria.Search criteria) {
+        return exhibitionCacheStore.cachesSections() && criteria.section() != null
+                && criteria.isPlainFirstPage() && ExhibitionSort.from(criteria.sort()) == ExhibitionSort.LATEST;
     }
 
     /**
@@ -182,6 +241,9 @@ public class ExhibitionFacade {
     public void evictListCaches() {
         for (MyCache list : ExhibitionCache.LISTS) {
             cacheManager.evict(list, ExhibitionCache.ENTRY_KEY);
+        }
+        if (exhibitionCacheStore.isEnabled()) {
+            exhibitionCacheStore.evict(ExhibitionCacheKey.all());
         }
     }
 

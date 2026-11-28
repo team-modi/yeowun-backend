@@ -49,6 +49,8 @@ class ExhibitionFacadeSearchCacheTest {
 	private ExhibitionCustomService exhibitionCustomService;
 	@Mock
 	private CacheManager cacheManager;
+	@Mock
+	private modi.backend.application.exhibition.cache.ExhibitionCacheStore exhibitionCacheStore;
 
 	@InjectMocks
 	private ExhibitionFacade facade;
