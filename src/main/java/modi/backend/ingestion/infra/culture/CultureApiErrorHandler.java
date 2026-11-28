@@ -1,11 +1,9 @@
 package modi.backend.ingestion.infra.culture;
 
-import static modi.backend.domain.exhibition.catalog.ExhibitionErrorCode.EXTERNAL_API_UNAVAILABLE;
 
 import org.springframework.stereotype.Component;
 
 import modi.backend.domain.exhibition.catalog.ExhibitionErrorCode;
-import modi.backend.support.error.CoreException;
 
 /**
  * 한눈에보는문화정보(15138937) 응답의 <b>벤더 실패를 우리 예외로 번역</b>하는 전담 컴포넌트.
@@ -46,10 +44,10 @@ public class CultureApiErrorHandler {
 	 */
 	private void throwIfVendorError(boolean absent, String resultCode, boolean success) {
 		if (absent) {
-			throw new CoreException(EXTERNAL_API_UNAVAILABLE, "외부 전시 API 응답 없음");
+			throw new CultureVendorException(CultureVendorException.Reason.NO_RESPONSE, null, "외부 전시 API 응답 없음");
 		}
 		if (!success) {
-			throw new CoreException(EXTERNAL_API_UNAVAILABLE,
+			throw new CultureVendorException(CultureVendorException.Reason.RESULT_CODE, resultCode,
 					"외부 전시 API 비정상: " + CultureResultCode.describe(resultCode));
 		}
 	}

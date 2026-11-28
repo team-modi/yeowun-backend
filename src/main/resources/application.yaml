@@ -126,6 +126,40 @@ app:
       sort-order: REGISTRATION_DESC          # 정렬(필수, 원천 sortStdr=8) — 최근 등록분이 먼저(신규 등록 포착이 수집 목표)
       page-size: 100          # 1회 호출당 행 수(원천 numOfrows) — 결과가 아니라 호출 횟수를 좌우
       max-items: 500          # 한 실행 수집 상한(폭주 방지) — 실측 원천 266건
+    # 수집 오케스트레이션(상세 → 장르와 영업시간 → 정규화 및 저장). outbox, 릴레이, Redis Streams(collect.*)로 단계를 지시하고 결과를 받는다.
+    messaging:
+      # 비상 정지 스위치. 끄면 릴레이, 소비 루프(넘겨받기, 재지시, DLQ 보관 포함), 목록 수집 스케줄러가 모두 뜨지 않는다.
+      #   테스트는 끄고 직접 민다. 이 커밋에서는 아직 운영에서 끈다(운영 켜짐은 다음 커밋).
+      auto-delivery: ${INGESTION_AUTO_DELIVERY:false}
+      # 컨슈머 이름의 앞부분. 비우면 호스트명 + 임의 8자(인스턴스마다 달라야 미확인 목록이 갈린다).
+      instance-id: ${INGESTION_INSTANCE_ID:}
+      relay: {interval: 200ms, batch-size: 50, batch-deadline: 3s}
+      # 커맨드는 1건씩 읽는다. 여러 건을 가져가면 뒤 건이 앞 건을 기다리는 동안 다른 워커는 논다.
+      #   block은 spring.data.redis.timeout(5s)보다 짧아야 한다.
+      consumer: {command-read-count: 1, result-read-count: 10, block: 1s}
+      # 처리 중 종료된 컨슈머의 메시지를 넘겨받기까지의 시간. 가장 긴 call-timeout(장르 20초)보다 길어야 한다(기동 때 검사).
+      reclaim-idle: 30s
+      max-deliveries: 3
+      outbox-retention: 1d
+    steps:
+      # 서버 한 대만 남아도 ceil(max-in-flight ÷ workers) × call-timeout < timeout 이어야 한다(기동 때 검사).
+      # max-attempts는 처음 1번과 재시도 3번이다. call-timeout은 한 건의 진짜 상한(호출마다 연결 시간 초과 + 응답 시간 초과의 합)이다.
+      #   상세: 문화정보원 연결 3초 + 응답 15초(app.public-data.culture.timeout-seconds) = 18초, ceil(10 ÷ 2) × 18초 = 90초 < 95초
+      #   장르: Gemini 10초 + 호출 제한일 때 OpenAI 10초 = 20초(두 SDK의 시간 초과는 연결을 포함한 호출 전체), ceil(6 ÷ 2) × 20초 = 60초 < 90초
+      #   영업시간: 구글 연결 3초 + 응답 10초 = 13초 → 15초, ceil(10 ÷ 2) × 15초 = 75초 < 90초
+      detail-collection: {workers: 2, timeout: 95s, call-timeout: 18s, max-attempts: 4, max-in-flight: 10}
+      genre-classification: {workers: 2, timeout: 90s, call-timeout: 20s, max-attempts: 4, max-in-flight: 6}
+      hours-collection: {workers: 2, timeout: 90s, call-timeout: 15s, max-attempts: 4, max-in-flight: 10}
+      normalization: {workers: 1, timeout: 30s, call-timeout: 1s, max-attempts: 4, max-in-flight: 20}
+    backoff: {base: 5s, max: 10m, jitter-ratio: 0.2}
+    redispatch: {interval: 1s, batch-size: 100}
+    consumers: {results: 2}
+    # 하루 한 번의 목록 수집. 1분마다 남았는지 확인한다(재배포로 01시를 놓쳐도 그날 안에 돈다). 8번 시도하면 장애가 약 1시간 반
+    #   이어져도 그날 안에 수집한다. 두 대가 함께 확인해도 collect_run(날짜) 잠금으로 한 대만 맡는다.
+    collect: {start-at: "01:00", lease: 5m, max-attempts: 8, backoff: {base: 1m, max: 30m, jitter-ratio: 0.2}}
+    # 새 경로 전용 장르 AI 연결의 응답 시간 초과(사용자 전시가 쓰는 공유 연결 60초와 따로)
+    genre:
+      timeout: 10s
 
   # 공공데이터 전시 API(한눈에보는문화정보조회서비스, data.go.kr 15138937) 접속 설정. (03_전시.md CATALOG 출처)
   # service-key: data.go.kr 일반 인증키. 공공데이터 오픈API 키라 저위험 + 재발급 가능해 yaml에 직접 둔다(팀 참고용).

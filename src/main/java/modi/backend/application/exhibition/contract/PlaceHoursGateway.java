@@ -18,4 +18,10 @@ public interface PlaceHoursGateway {
 	/** 한 전시장의 조회 결과를 정준층에 반영한다(값이 없으면 formatted=null로 시각만 남긴다 — NO_DATA도 해소). */
 	void applyHours(Long exhibitionPlaceId, String formatted, PlaceHoursStatus status, PlaceHoursVendor vendor,
 			LocalDateTime now);
+
+	/**
+	 * 이 이름의 전시장이 있고 영업시간을 이미 조회한 적이 있는지(값이 없다는 결과도 조회한 것이다). 수집이 유료 호출을
+	 * 장소당 한 번으로 묶고, 기존 전시장의 영업시간을 덮지 않으려고 묻는다.
+	 */
+	boolean hasHours(String placeName);
 }

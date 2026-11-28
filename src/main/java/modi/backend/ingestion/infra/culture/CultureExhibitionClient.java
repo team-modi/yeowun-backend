@@ -144,7 +144,7 @@ public class CultureExhibitionClient implements ExhibitionCatalogClient {
 			if (items.isEmpty()) {
 				// resultCode=00인데 items가 빈 응답 — 없는 seq에서 실제로 나온다(실측 2026-07-21).
 				// 정상 운영에선 목록에서 받은 seq만 부르므로, 이건 "목록 이후 원천에서 삭제됨"을 뜻한다.
-				throw new CoreException(ExhibitionErrorCode.EXTERNAL_API_UNAVAILABLE,
+				throw new CultureVendorException(CultureVendorException.Reason.ITEM_MISSING, response.resultCode(),
 						"외부 전시 API 상세 없음(원천에서 사라진 전시): seq=" + externalId);
 			}
 			return response;
