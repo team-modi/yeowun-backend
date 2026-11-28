@@ -5,7 +5,7 @@ package modi.backend.application.exhibition;
  *   - 기본값·상한과 요청 값을 실제 크기로 접는 규칙이 여기 하나로 모임
  *
  * - 상수를 서비스에서 빼낸 이유
- *   - 캐시 판정({@code ExhibitionListCacheResolver})은 "이 요청이 기본 페이지인가"를 알아야 함
+ *   - 캐시 판정({@code ExhibitionFacade#servesFromCache})은 "이 요청이 기본 페이지인가"를 알아야 함
  *   - 목록 조회({@code ExhibitionListService})는 "이 요청을 몇 건으로 자를 것인가"를 알아야 함
  *   - 같은 숫자를 양쪽이 각자 들고 있으면 한쪽만 바뀌는 순간 캐시가 다른 크기의 페이지를 서빙
  *   - 예: 20으로 캐시된 값을 30 요청에 돌려줌

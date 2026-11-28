@@ -78,7 +78,7 @@ services:
       start_period: 90s
 
   # 두 가지 용도를 함께 진다.
-  #  - AI '질문으로 작성' 임시저장(draft) 캐시 및 전시 조회 캐시: 전부 TTL을 걸고 쓴다(CacheConfig의 entryTtl).
+  #  - AI '질문으로 작성' 임시저장(draft) 캐시 및 전시 조회 캐시: 전부 TTL을 걸고 쓴다(전시 목록 캐시는 ExhibitionCacheStore, 30분).
   #  - 전시 수집 파이프라인의 이벤트 스트림: 유실이 곧 전시 누락이라 휘발되면 안 된다.
   # 그래서 캐시 전용이던 설정을 다음과 같이 바꿨다.
   #  - appendonly yes + redis-data 볼륨: 스트림이 재시작과 컨테이너 재생성을 견디게 한다.
@@ -135,6 +135,9 @@ services:
       # AI 임시저장(draft) 캐시 — 기본은 같은 compose 네트워크의 redis 서비스명(운영 배포도 동일).
       #   `:-` 형태라 .env에 없거나 빈값이어도 'redis'로 폴백한다(외부 Redis로 옮길 땐 .env에서 이 값만 교체).
       - 'SPRING_DATA_REDIS_HOST=${SPRING_DATA_REDIS_HOST:-redis}'
+      # 전시 목록 Redis 캐시 스위치(기본 켬). .env에 EXHIBITION_CACHE_ENABLED=false를 넣고 앱을 다시 띄우면 Redis를 보지 않고 목록을 요청마다 DB에서 읽는다.
+      #   `:-true` 형태라 .env에 없거나 빈값이어도 true로 폴백한다(빈 문자열이 넘어가면 boolean 변환에서 부팅이 죽는다).
+      - 'EXHIBITION_CACHE_ENABLED=${EXHIBITION_CACHE_ENABLED:-true}'
       # 비어 있으면 default 프로파일(=로컬 CORS). 운영 배포는 .env로 prod 주입(=Vercel CORS).
       - 'SPRING_PROFILES_ACTIVE=${SPRING_PROFILES_ACTIVE:-}'
       # OAuth/JWT 시크릿: .env로 주입(배포 시 GitHub Actions secrets → deploy.yml이 .env에 기록).

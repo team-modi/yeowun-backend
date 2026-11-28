@@ -46,6 +46,20 @@ public class ExhibitionListService {
 	/** 목록/탐색. 필터 미지정 시 오늘 진행 중인 전시를 기본 노출한다. 비로그인은 CATALOG만. */
 	@Transactional(readOnly = true)
 	public ExhibitionResult.ListPage search(ExhibitionCriteria.Search criteria) {
+		return read(criteria, true);
+	}
+
+	/**
+	 * - 전체 건수를 세지 않고 목록만 읽는다(totalCount는 0)
+	 *   - 전체 건수를 캐시에서 따로 읽는 경로가 쓴다 — 목록마다 COUNT 쿼리를 다시 돌리지 않으려는 것
+	 *   - 거리순은 후보 전량을 앱에서 세워 건수가 공짜라 {@link #search}와 같다
+	 */
+	@Transactional(readOnly = true)
+	public ExhibitionResult.ListPage findPage(ExhibitionCriteria.Search criteria) {
+		return read(criteria, false);
+	}
+
+	private ExhibitionResult.ListPage read(ExhibitionCriteria.Search criteria, boolean withCount) {
 		LocalDate today = LocalDate.now(AppTime.KST);
 		ExhibitionSort sort = ExhibitionSort.from(criteria.sort());
 		int size = ExhibitionPageSize.clamp(criteria.size());
@@ -71,7 +85,7 @@ public class ExhibitionListService {
 		// 응답 계약 유지: totalCount를 목록에 함께 담는다. count는 filter 술어만 타므로(키셋 경계 무시)
 		// 커서가 담긴 같은 query를 넘겨도 "이 필터의 전체 건수"가 나온다.
 		return new ExhibitionResult.ListPage(content, nextCursor, hasNext,
-				exhibitionQueryRepository.count(query), itemCursors);
+				withCount ? exhibitionQueryRepository.count(query) : 0L, itemCursors);
 	}
 
 	/**

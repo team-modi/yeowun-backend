@@ -9,7 +9,8 @@ import modi.backend.support.response.ApiResponse;
 public interface AdminCacheV1ApiSpec {
 
 	@Operation(summary = "캐시 히트율·적재 현황", description = """
-			캐시 선언별 계층 히트율(L1/L2/미스)과 적재 상태, 그리고 무효화 경로의 건강 상태를 돌려준다.
+			전시 목록 Redis 캐시의 키별 히트율(히트/미스/DB 조회)과 적재 상태, 그리고 무효화 경로의 건강 상태를 돌려준다.
+			서버마다 따로 센 값이라 요청을 받은 서버 한 대의 누계다.
 			히트율이 -1이면 아직 조회가 없어 판단할 수 없다는 뜻이다(0%와 구분).
 			""")
 	ApiResponse<AdminCacheResult.Overview> overview();

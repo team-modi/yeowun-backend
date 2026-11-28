@@ -362,50 +362,51 @@ async function loadCache(){
     const d=await api('/api-admin/v1/cache/stats');
     const iv=d.invalidation;
     const warn=[];
-    if(iv.evictFailure>0)warn.push('캐시 삭제 실패 '+nf(iv.evictFailure)+'건 — 해당 키가 Redis TTL(30분) 동안 옛 값일 수 있습니다. 급하면 목록 캐시 비우기를 검토하세요.');
+    if(!d.enabled)warn.push('캐시 스위치가 꺼져 있습니다(EXHIBITION_CACHE_ENABLED=false). 목록을 요청마다 DB에서 읽습니다.');
+    if(iv.evictFailure>0)warn.push('캐시 삭제 실패 '+nf(iv.evictFailure)+'건 — 해당 키가 TTL(30분) 동안 옛 값일 수 있습니다. 급하면 목록 캐시 비우기를 검토하세요.');
+    const loads=d.caches.reduce((a,c)=>a+c.loads,0);
 
     el.innerHTML=`
       <div class="grid kpis">
-        ${kpi('전체 히트율',pct(d.overallHitRate),'L1 '+nf(d.totalL1Hits)+' · L2 '+nf(d.totalL2Hits)+' · 미스 '+nf(d.totalMisses))}
-        ${kpi('L1 히트',nf(d.totalL1Hits),'로컬에서 끝난 조회')}
-        ${kpi('L2 히트',nf(d.totalL2Hits),'Redis에서 찾은 조회(목록은 L1 되채움)')}
-        ${kpi('미스',nf(d.totalMisses),'DB까지 내려간 조회',d.totalMisses>0&&d.overallHitRate>=0&&d.overallHitRate<0.6)}
+        ${kpi('전체 히트율',pct(d.overallHitRate),'히트 '+nf(d.totalHits)+' · 미스 '+nf(d.totalMisses))}
+        ${kpi('히트',nf(d.totalHits),'Redis에서 찾은 조회')}
+        ${kpi('미스',nf(d.totalMisses),'캐시에 없던 조회',d.totalMisses>0&&d.overallHitRate>=0&&d.overallHitRate<0.6)}
+        ${kpi('DB 조회',nf(loads),'미스 뒤 DB에서 읽어 캐시를 채운 횟수')}
         ${kpi('삭제 실패',nf(iv.evictFailure),'성공 '+nf(iv.evictSuccess)+'건',iv.evictFailure>0)}
       </div>
       ${warn.length?`<div class="card" style="margin-bottom:14px;border-color:var(--amber)"><h3 style="color:var(--amber)">점검이 필요합니다</h3>
         <ul style="margin:6px 0 0;padding-left:18px">${warn.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></div>`:''}
       <div class="card" style="margin-bottom:14px">
-        <h3 style="display:flex;gap:10px;align-items:center">캐시 선언별 현황
+        <h3 style="display:flex;gap:10px;align-items:center">캐시 키별 현황
           <button class="btn" style="padding:4px 10px;margin-left:auto" id="cacheEvict">목록 캐시 비우기</button>
           <button class="btn" style="padding:4px 10px" id="cacheReload">새로고침</button></h3>
         <div class="scroll"><table class="tbl">
-          <thead><tr><th>캐시</th><th>용도</th><th class="r">히트율</th><th class="r">L1</th><th class="r">L2</th><th class="r">미스</th>
-            <th class="r">L1 엔트리</th><th class="r">L1 축출</th><th>L1 TTL</th><th>L2 TTL</th><th>L2 적재</th></tr></thead>
+          <thead><tr><th>키</th><th>용도</th><th class="r">히트율</th><th class="r">히트</th><th class="r">미스</th><th class="r">DB 조회</th>
+            <th class="r">락 대기</th><th class="r">대기 뒤 DB 조회</th><th>TTL</th><th>적재</th></tr></thead>
           <tbody>${d.caches.map(c=>`<tr>
-            <td><b>${esc(c.name)}</b></td>
+            <td><b>${esc(c.key)}</b></td>
             <td class="muted">${esc(c.description)}</td>
             <td class="r num ${rateCls(c.hitRate)}"><b>${pct(c.hitRate)}</b></td>
-            <td class="r num">${nf(c.l1Hits)}</td>
-            <td class="r num">${nf(c.l2Hits)}</td>
+            <td class="r num">${nf(c.hits)}</td>
             <td class="r num">${nf(c.misses)}</td>
-            <td class="r num">${nf(c.l1Size)}</td>
-            <td class="r num">${nf(c.l1Evictions)}</td>
-            <td class="muted">${c.type==='REDIS'?'없음':dur(c.ttlSeconds)}</td>
-            <td class="muted">${dur(c.redisTtlSeconds)}</td>
-            <td>${c.singleEntry?(c.loadedInL2?'<span class="pill s2">적재됨</span>':'<span class="pill">비어 있음</span>'):'<span class="muted">키별</span>'}</td>
+            <td class="r num">${nf(c.loads)}</td>
+            <td class="r num">${nf(c.waits)}</td>
+            <td class="r num">${nf(c.fallbacks)}</td>
+            <td class="muted">${dur(c.ttlSeconds)}</td>
+            <td>${c.loaded?'<span class="pill s2">적재됨</span>':'<span class="pill">비어 있음</span>'}</td>
           </tr>`).join('')}</tbody></table></div>
         <div class="muted" style="margin-top:10px;font-size:12px">
           히트율 <b>—</b> 는 아직 조회가 없어 판단할 수 없다는 뜻입니다(0%와 다릅니다).
-          L2 히트는 Redis에서 찾은 경우로, 목록은 이때 L1이 되채워지고 상세는 L1 없이 Redis 값을 그대로 씁니다.
-          상세 캐시는 로컬(L1) 없이 Redis만 쓰고, 전시 id마다 키가 달라 적재 여부를 한 줄로 표시하지 않습니다.
+          수치는 이 요청을 받은 서버 한 대가 기동 뒤 센 누계이고, 적재 여부는 두 서버가 함께 보는 Redis의 현재 상태입니다.
+          캐시가 비었을 때는 분산 락을 잡은 한 요청만 DB에서 읽고, 나머지는 캐시가 채워지기를 기다립니다(락 대기).
+          배너와 전시 상세는 캐시하지 않습니다.
         </div>
       </div>
       <div class="card"><h3>무효화 경로</h3>
         <div class="scroll"><table class="tbl">
           <thead><tr><th>항목</th><th class="r">값</th><th>의미</th></tr></thead>
           <tbody>
-            <tr><td>Redis 삭제 성공 / 실패</td><td class="r num">${nf(iv.evictSuccess)} / <b class="${iv.evictFailure>0?'bad':''}">${nf(iv.evictFailure)}</b></td><td class="muted">실패한 키는 Redis TTL(30분) 안에 만료됩니다</td></tr>
-            <tr><td>다른 서버의 로컬 목록</td><td class="r">TTL</td><td class="muted">방송 없이 L1 TTL(10분) 안에 만료됩니다</td></tr>
+            <tr><td>Redis 삭제 성공 / 실패</td><td class="r num">${nf(iv.evictSuccess)} / <b class="${iv.evictFailure>0?'bad':''}">${nf(iv.evictFailure)}</b></td><td class="muted">전시 등록, 관리자 수정의 커밋 뒤와 수동 비우기에서 키 7개를 지웁니다. 실패한 키는 TTL(30분) 안에 만료됩니다</td></tr>
           </tbody></table></div></div>`;
 
     $('#cacheReload').onclick=loadCache;

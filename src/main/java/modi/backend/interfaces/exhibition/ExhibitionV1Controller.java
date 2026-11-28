@@ -68,7 +68,7 @@ public class ExhibitionV1Controller implements ExhibitionV1ApiSpec {
 
 	/**
 	 * - 작은 첫 페이지를 캐시된 기본 크기 페이지에서 잘라 준다(홈 섹션 size=2·5 등)
-	 *   - 같은 조회를 기본 크기로 바꿨을 때 캐시가 서빙하는 경우에만 함 — 그 판정은 파사드(캐시 리졸버)가 한다
+	 *   - 같은 조회를 기본 크기로 바꿨을 때 캐시가 서빙하는 경우에만 함 — 그 판정은 파사드({@code servesFromCache})가 한다
 	 *   - 캐시 대상이 아니거나 자를 수 없으면 빈 값 → 원래 크기로 그대로 읽는다
 	 */
 	private Optional<CursorResponse<ExhibitionDto.ListItemResponse>> cutFromCachedFirstPage(
