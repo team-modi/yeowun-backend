@@ -11,16 +11,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.cache.caffeine.CaffeineCacheManager;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
-
-import io.micrometer.core.instrument.MeterRegistry;
 
 import modi.backend.TestcontainersConfiguration;
 import modi.backend.application.admin.AdminExhibitionFacade;
 import modi.backend.application.exhibition.ExhibitionCriteria;
 import modi.backend.application.exhibition.ExhibitionFacade;
+import modi.backend.application.exhibition.ExhibitionResult;
 import modi.backend.application.exhibition.contract.ExhibitionRegistrar;
 import modi.backend.application.exhibition.contract.ExhibitionRegistration;
 import modi.backend.domain.exhibition.catalog.Exhibition;
@@ -30,24 +28,26 @@ import modi.backend.domain.exhibition.catalog.ExhibitionPlaceRepository;
 import modi.backend.domain.exhibition.catalog.ExhibitionRegion;
 import modi.backend.domain.exhibition.catalog.ExhibitionRepository;
 import modi.backend.domain.exhibition.genre.GenreProvider;
-import modi.backend.support.cache.MyCache;
 
 /**
- * - 실제 Redis·트랜잭션 위에서 Cache-Aside가 설계대로 도는지 고정
- *   - 상세는 Redis에만 담기고 L1에는 생기지 않음
- *   - 관리자 수정 커밋 뒤 Redis의 목록·상세와 이 서버의 L1 목록이 지워짐
- *   - 수집 등록 커밋 뒤 Redis의 목록이 지워짐
+ * - 실제 Redis와 트랜잭션 위에서 Look Aside가 설계대로 도는지 고정
+ *   - 첫 조회는 DB에서 읽어 Redis에 담고, 다음 조회는 Redis에서 읽는다
+ *   - 관리자 수정 커밋 뒤 목록 캐시 키가 지워진다
+ *   - 수집 등록 커밋 뒤 목록 캐시 키가 지워진다
+ *   - 상세는 캐시하지 않아, 수정한 값이 다음 조회에 바로 보인다
  *
  * - 목 단위 테스트로는 AFTER_COMMIT 리스너가 실제로 붙는지까지는 못 봄 — 그래서 실물로 확인
  *
- * - 단언은 이 컨텍스트 안에서 관찰되는 것으로만 한다
+ * - 단언은 이 컨텍스트 안에서 관찰되는 것으로 한다
  *   - 스위트 전체가 Redis 컨테이너 하나를 나눠 쓰고, 캐시된 다른 컨텍스트의 잔여 작업(수집 소비자의 등록 → 목록 삭제 등)이
- *     같은 yeowun:* 키를 건드릴 수 있다 — 키 유무를 단언하면 실행 순서에 따라 흔들린다
- *   - 그래서 "이 컨텍스트의 리스너가 Redis 삭제에 성공한 횟수"(계측), 이 서버의 L1, 그리고 사용자가 보는 값으로 본다
+ *     같은 키를 지울 수 있다 — "키가 있다"를 단언하면 실행 순서에 따라 흔들린다
+ *   - 그래서 이 컨텍스트의 저장소가 센 값(DB 조회, 적중, 삭제 성공)과 "삭제 직후 키가 없다"로 본다
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
+@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
 class ExhibitionCacheAsideIntegrationTest {
+
+	private static final String 최신순 = ExhibitionCacheKey.firstPage("latest");
 
 	@Autowired
 	private ExhibitionFacade exhibitionFacade;
@@ -60,40 +60,16 @@ class ExhibitionCacheAsideIntegrationTest {
 	@Autowired
 	private ExhibitionPlaceRepository exhibitionPlaceRepository;
 	@Autowired
+	private ExhibitionCacheStore cacheStore;
+	@Autowired
 	private StringRedisTemplate redis;
-	@Autowired
-	private CaffeineCacheManager localCacheManager;
-	@Autowired
-	private MeterRegistry meterRegistry;
 
 	private static final ExhibitionCriteria.Search 탐색첫페이지 = new ExhibitionCriteria.Search(
 			null, null, null, null, null, null, "latest", null, null, null, null, null);
 
 	@BeforeEach
 	void 캐시비우기() {
-		for (MyCache cache : ExhibitionCache.ALL) {
-			var keys = redis.keys("yeowun:" + cache.getName() + "::*");
-			if (keys != null && !keys.isEmpty()) {
-				redis.delete(keys);
-			}
-		}
-		for (MyCache list : ExhibitionCache.LISTS) {
-			localCacheManager.getCache(list.getName()).clear();
-		}
-	}
-
-	/** 이 컨텍스트의 리스너·창구가 Redis 삭제에 성공한 누계. */
-	private double evictSuccess() {
-		return meterRegistry.counter("modi.cache.invalidation.evict", "result", "success").count();
-	}
-
-	private Object l1(MyCache cache) {
-		var wrapper = localCacheManager.getCache(cache.getName()).get(ExhibitionCache.ENTRY_KEY);
-		return wrapper == null ? null : wrapper.get();
-	}
-
-	private static String key(MyCache cache, Object entry) {
-		return "yeowun:" + cache.getName() + "::" + entry;
+		redis.delete(ExhibitionCacheKey.all());
 	}
 
 	private Long 진행중전시() {
@@ -107,45 +83,49 @@ class ExhibitionCacheAsideIntegrationTest {
 	}
 
 	@Test
-	@DisplayName("상세는 Redis에만 담기고 L1에는 생기지 않는다")
-	void 상세_Redis에만() {
-		Long id = 진행중전시();
+	@DisplayName("탐색 첫 페이지와 전체 건수는 처음에 DB에서 읽어 Redis에 담고, 다음 조회는 Redis에서 읽는다")
+	void 조회시_적재하고_다음은_적중() {
+		진행중전시();
+		long pageLoads = cacheStore.counted(최신순, "load");
+		long pageHits = cacheStore.counted(최신순, "hit");
+		long countLoads = cacheStore.counted(ExhibitionCacheKey.COUNT, "load");
+		long countHits = cacheStore.counted(ExhibitionCacheKey.COUNT, "hit");
 
-		exhibitionFacade.getDetail(new ExhibitionCriteria.Detail(id, null));
+		ExhibitionResult.ListPage first = exhibitionFacade.search(탐색첫페이지);
+		ExhibitionResult.ListPage second = exhibitionFacade.search(탐색첫페이지);
 
-		assertThat(redis.hasKey(key(ExhibitionCache.ExhibitionDetail.INSTANCE, id))).isTrue();
-		assertThat(localCacheManager.getCache(ExhibitionCache.ExhibitionDetail.INSTANCE.getName())).isNull();
+		assertThat(cacheStore.counted(최신순, "load") - pageLoads).as("목록은 DB에서 한 번만").isEqualTo(1);
+		assertThat(cacheStore.counted(최신순, "hit") - pageHits).isEqualTo(1);
+		assertThat(cacheStore.counted(ExhibitionCacheKey.COUNT, "load") - countLoads).as("건수도 DB에서 한 번만").isEqualTo(1);
+		assertThat(cacheStore.counted(ExhibitionCacheKey.COUNT, "hit") - countHits).isEqualTo(1);
+		assertThat(second).as("Redis에서 복원한 값이 DB에서 읽은 값과 같다").isEqualTo(first);
+		assertThat(first.totalCount()).isPositive();
 	}
 
 	@Test
-	@DisplayName("관리자 수정 커밋 뒤 Redis의 상세·목록 삭제가 일어나고 이 서버의 L1 목록이 비며, 상세는 옛 값을 서빙하지 않는다")
+	@DisplayName("관리자 수정 커밋 뒤 목록 캐시 키가 지워지고, 상세는 고친 값이 바로 보인다")
 	void 관리자수정_커밋뒤_삭제() {
 		Long id = 진행중전시();
 		exhibitionFacade.search(탐색첫페이지);
 		exhibitionFacade.getDetail(new ExhibitionCriteria.Detail(id, null));
-		assertThat(l1(ExhibitionCache.ExploreLatestP1.INSTANCE)).as("조회가 L1 목록을 채움").isNotNull();
 
-		double before = evictSuccess();
+		long before = cacheStore.evictCounted("success");
 		adminExhibitionFacade.editExhibition(id, "고친 제목", null, null, null);
-		double evicted = evictSuccess() - before;
 
-		// 커밋 뒤 리스너가 Redis의 상세 1 + 목록 7을 지웠고, 이 서버의 L1 목록도 비웠다
-		assertThat(evicted).isGreaterThanOrEqualTo(8);
-		assertThat(l1(ExhibitionCache.ExploreLatestP1.INSTANCE)).isNull();
-		// 사용자가 보는 상세는 새 제목이다 — 삭제가 빠졌다면 옛 제목이 캐시에서 나온다
-		String detailKey = key(ExhibitionCache.ExhibitionDetail.INSTANCE, id);
+		assertThat(cacheStore.evictCounted("success") - before).as("커밋 뒤 리스너가 키 7개를 한 번에 지움")
+				.isGreaterThanOrEqualTo(1);
+		assertThat(redis.hasKey(최신순)).isFalse();
+		assertThat(redis.hasKey(ExhibitionCacheKey.COUNT)).isFalse();
 		assertThat(exhibitionFacade.getDetail(new ExhibitionCriteria.Detail(id, null)).title())
-				.as("상세 캐시 ttl=%s", redis.getExpire(detailKey))
-				.isEqualTo("고친 제목");
+				.as("상세는 캐시하지 않아 옛 제목이 남지 않는다").isEqualTo("고친 제목");
 	}
 
 	@Test
-	@DisplayName("수집 등록 커밋 뒤 Redis 목록 삭제가 일어나고 이 서버의 L1 목록이 빈다")
+	@DisplayName("수집 등록 커밋 뒤 목록 캐시 키가 지워진다")
 	void 수집등록_커밋뒤_목록삭제() {
 		exhibitionFacade.search(탐색첫페이지);
-		assertThat(l1(ExhibitionCache.ExploreLatestP1.INSTANCE)).as("조회가 L1 목록을 채움").isNotNull();
 
-		double before = evictSuccess();
+		long before = cacheStore.evictCounted("success");
 		LocalDate today = LocalDate.now();
 		String title = "새로 들어온 전시 " + UUID.randomUUID();
 		exhibitionRegistrar.register(new ExhibitionRegistration("CACHE-IT-REG-" + UUID.randomUUID(), title,
@@ -154,8 +134,8 @@ class ExhibitionCacheAsideIntegrationTest {
 				"무료", "설명", "img", null, null, null, "회화", GenreProvider.MOCK, "mock"),
 				LocalDateTime.now());
 
-		// 커밋 뒤 리스너가 Redis 목록 7종을 지웠고, 이 서버의 L1 목록도 비었다
-		assertThat(evictSuccess() - before).isGreaterThanOrEqualTo(7);
-		assertThat(l1(ExhibitionCache.ExploreLatestP1.INSTANCE)).isNull();
+		assertThat(cacheStore.evictCounted("success") - before).isGreaterThanOrEqualTo(1);
+		assertThat(redis.hasKey(최신순)).isFalse();
+		assertThat(redis.hasKey(ExhibitionCacheKey.COUNT)).isFalse();
 	}
 }

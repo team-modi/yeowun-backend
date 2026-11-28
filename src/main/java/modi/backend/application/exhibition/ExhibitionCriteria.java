@@ -49,6 +49,18 @@ public final class ExhibitionCriteria {
 							requesterId));
 		}
 
+		/**
+		 * - 필터가 하나도 없는가(검색어, 섹션, 기간, 지역, 카테고리, 날짜)
+		 *   - 전체 건수는 필터로만 정해지고 정렬, 커서, 페이지 크기, 좌표와 무관하다
+		 *   - 그래서 필터 없는 목록은 어느 정렬의 몇 페이지든 전체 건수가 같다
+		 *
+		 * - {@link #isPlainFirstPage()}와 같은 이유로 필드를 세지 않고 쌍둥이와 비교한다
+		 *   - 새 필터 필드가 생기면 값이 실린 요청은 자동으로 "필터 있음"이 된다
+		 */
+		public boolean isUnfiltered() {
+			return equals(new Search(null, null, null, null, null, null, sort, lat, lng, cursor, size, requesterId));
+		}
+
 		/** 페이지 크기만 바꾼 같은 조회. {@code null}이면 기본 크기다. */
 		public Search withSize(Integer newSize) {
 			return new Search(keyword, section, period, region, category, date, sort, lat, lng, cursor, newSize,

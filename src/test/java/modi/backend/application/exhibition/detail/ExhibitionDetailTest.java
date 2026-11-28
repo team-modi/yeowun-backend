@@ -37,7 +37,7 @@ import modi.backend.support.error.ErrorType;
  *   - 404·403 판정
  *
  * - 캐시 도입으로 검증 대상이 두 메서드로 갈렸다
- *   - 권한 판정·조립은 {@code assembleShared} — 캐시 미스일 때만 도는 부분
+ *   - 권한 판정·조립은 {@code assembleShared} — 조회마다 도는 부분
  *   - 조회수·개인화는 {@code personalize} — 캐시 히트든 미스든 매번 도는 부분
  *   - 예전 {@code getDetail}은 지웠다. 남겨 두면 캐시를 타지 않는 두 번째 상세 경로가 된다
  */
@@ -100,29 +100,15 @@ class ExhibitionDetailTest {
 	}
 
 	@Test
-	@DisplayName("공용 조립은 개인화를 담지 않는다 — 이 값이 그대로 캐시에 들어간다")
+	@DisplayName("공용 조립은 개인화를 담지 않는다 — 관심·기록 여부는 personalize가 따로 읽는다")
 	void 공용조립_개인화없음() {
 		given(exhibitionRepository.findById(1L)).willReturn(Optional.of(catalog("S1", 1L)));
 
-		ExhibitionResult.SharedDetail shared = detailService.assembleShared(1L, 42L);
+		ExhibitionResult.Detail shared = detailService.assembleShared(1L, 42L);
 
-		assertThat(shared.detail().bookmarked()).isFalse();
-		assertThat(shared.detail().recorded()).isFalse();
+		assertThat(shared.bookmarked()).isFalse();
+		assertThat(shared.recorded()).isFalse();
 		verifyNoInteractions(bookmarkRepository, recordJpaRepository);
-	}
-
-	@Test
-	@DisplayName("CATALOG만 캐시 대상이다 — 캐시에 있다는 사실이 곧 공개 전시라는 증명이 된다")
-	void 공용조립_CATALOG만_캐시가능() {
-		given(exhibitionRepository.findById(1L)).willReturn(Optional.of(catalog("S1", 1L)));
-		assertThat(detailService.assembleShared(1L, null).cacheable()).isTrue();
-
-		Exhibition custom = Exhibition.createCustom(10L, "개인 전시", 5L, null, null, null, null, null, null, null);
-		ReflectionTestUtils.setField(custom, "id", 4L);
-		given(exhibitionRepository.findById(4L)).willReturn(Optional.of(custom));
-
-		// 본인 것이라 403은 아니지만, 캐시에는 넣으면 안 된다.
-		assertThat(detailService.assembleShared(4L, 10L).cacheable()).isFalse();
 	}
 
 	@Test
@@ -132,7 +118,7 @@ class ExhibitionDetailTest {
 		given(exhibitionRepository.findById(2L)).willReturn(Optional.of(e));
 		given(exhibitionRepository.increaseViewCount(2L)).willReturn(7L);   // 이번 조회까지 더한 DB 값
 
-		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null).detail();
+		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null);
 
 		assertThatCode(() -> detailService.personalize(shared, null)).doesNotThrowAnyException();
 		// 공용 상세는 담길 때의 값(0)을 들고 있다. 응답은 DB에서 더한 뒤의 값이다.
@@ -143,7 +129,7 @@ class ExhibitionDetailTest {
 	@DisplayName("개인화 — 비로그인이면 관심·기록을 조회하지 않는다")
 	void 개인화_비로그인_조회없음() {
 		given(exhibitionRepository.findById(2L)).willReturn(Optional.of(catalog("S2", 2L)));
-		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null).detail();
+		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null);
 
 		ExhibitionResult.Detail result = detailService.personalize(shared, null);
 
@@ -156,7 +142,7 @@ class ExhibitionDetailTest {
 	@DisplayName("개인화 — 요청자 기준 관심·기록이 캐시된 공용 값 위에 덮인다")
 	void 개인화_요청자기준_덮어씀() {
 		given(exhibitionRepository.findById(2L)).willReturn(Optional.of(catalog("S2", 2L)));
-		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null).detail();
+		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null);
 		given(bookmarkRepository.existsActive(42L, 2L)).willReturn(true);
 		given(recordJpaRepository.existsByUserIdAndExhibitionIdAndDeletedAtIsNull(42L, 2L)).willReturn(true);
 
@@ -173,7 +159,7 @@ class ExhibitionDetailTest {
 	@DisplayName("개인화는 조회수를 매번 올린다 — 캐시 히트여도 조회가 세어져야 한다")
 	void 개인화_매번_조회수증가() {
 		given(exhibitionRepository.findById(2L)).willReturn(Optional.of(catalog("S2", 2L)));
-		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null).detail();
+		ExhibitionResult.Detail shared = detailService.assembleShared(2L, null);
 
 		detailService.personalize(shared, null);
 		detailService.personalize(shared, null);

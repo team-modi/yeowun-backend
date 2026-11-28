@@ -3,7 +3,7 @@ package modi.backend.application.admin;
 import java.util.List;
 
 /**
- * 관리자 캐시 현황 출력 모음. 내부 콘솔이라 이 Result를 응답으로 그대로 내보낸다(기존 admin 경로와 같은 단순화).
+ * 관리자 콘솔의 캐시 현황 결과. 내부 콘솔 전용이라 컨트롤러가 이 Result를 응답으로 직접 내보낸다.
  */
 public final class AdminCacheResult {
 
@@ -11,32 +11,21 @@ public final class AdminCacheResult {
 	}
 
 	/**
-	 * - 캐시 한 종의 현황
-	 *   - {@code hitRate}는 -1이면 "아직 조회가 없어 모른다"는 뜻(0%와 구분)
-	 *   - {@code l1HitRate}는 Caffeine이 자체 집계한 값이고, 나머지는 창구가 센 값
-	 *
-	 * @param l1Hits  L1에서 끝난 조회
-	 * @param l2Hits  L1은 비었고 L2에서 찾은 조회(이때 L1에 되채움이 일어난다)
-	 * @param misses  둘 다 없어 loader가 돈 조회
-	 * @param l1Size  현재 L1 엔트리 수(추정)
-	 * @param l1Evictions Caffeine이 상한·TTL로 밀어낸 수
-	 * @param loadedInL2  대표 키가 지금 L2에 올라가 있는가(단일 엔트리 캐시만 의미 있음)
+	 * - 캐시 키 하나의 현황(이 서버가 센 누계)
+	 *   - hits: 캐시에서 찾은 조회, misses: 캐시에 없던 조회, loads: DB에서 읽어 캐시를 채운 횟수
+	 *   - waits: 락을 못 잡아 기다린 요청, fallbacks: 기다리다 직접 DB에서 읽은 요청
+	 *   - hitRate가 -1이면 아직 조회가 없어 판단할 수 없다는 뜻(0%와 구분)
+	 *   - loaded: 지금 Redis에 이 키가 올라가 있는가
 	 */
-	public record CacheStat(String name, String description, String type, long ttlSeconds, long redisTtlSeconds,
-			long l1Hits, long l2Hits, long misses, double hitRate, double l1HitRate,
-			long l1Size, long l1Evictions, boolean singleEntry, boolean loadedInL2) {
+	public record CacheStat(String key, String description, long ttlSeconds, long hits, long misses, long loads,
+			long waits, long fallbacks, double hitRate, boolean loaded) {
 	}
 
-	/**
-	 * - 무효화(삭제) 경로의 건강 상태
-	 *   - 다른 서버에 알리는 방송이 없어, 볼 것은 Redis 삭제가 성공했는가 하나
-	 *   - {@code evictFailure}가 0이 아니면 그 키가 Redis TTL 동안 옛 값일 수 있음 → 수동 비우기 검토
-	 */
-	public record InvalidationHealth(double evictSuccess, double evictFailure) {
+	/** 무효화(삭제) 경로의 건강 상태. 실패한 키는 TTL 동안 옛 값일 수 있다. */
+	public record InvalidationHealth(long evictSuccess, long evictFailure) {
 	}
 
-	/** 캐시 탭 한 판. */
-	public record Overview(List<CacheStat> caches, InvalidationHealth invalidation,
-			long totalL1Hits, long totalL2Hits, long totalMisses, double overallHitRate) {
+	public record Overview(boolean enabled, List<CacheStat> caches, InvalidationHealth invalidation,
+			long totalHits, long totalMisses, double overallHitRate) {
 	}
 }
