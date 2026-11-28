@@ -230,6 +230,14 @@ app:
       service-key: ${CULTURE_API_KEY:55aa921462823cce4b6aa1d36b0f5c318b0100a16af6fc56c89527e7353ad154}
       timeout-seconds: ${CULTURE_API_TIMEOUT_SECONDS:15}  # 무응답 stall 시 스케줄러 스레드·DB 커넥션 영구 점유 방지
 
+  # 전시 목록 Redis 캐시(ExhibitionCacheStore). 메인 화면 섹션 3종, 탐색 첫 페이지 3종, 필터 없는 전체 건수를 담는다(키 7개, TTL 30분).
+  #   enabled: 끄면 Redis를 보지 않고 목록을 요청마다 DB에서 읽는다(비상 정지). compose가 EXHIBITION_CACHE_ENABLED를 넘긴다.
+  #   배너와 전시 상세는 캐시하지 않는다. 예전 2단 캐시(Caffeine + Redis)는 걷어냈다.
+  #   sections: 끄면 메인 화면 섹션만 Redis 캐시에서 빠지고 요청마다 DB에서 읽는다.
+  exhibition-cache:
+    enabled: ${EXHIBITION_CACHE_ENABLED:true}
+    sections: ${EXHIBITION_CACHE_SECTIONS:true}
+
   # 데모용 전시 시드. 켜면 부팅 시 표본 CATALOG/MOCK 전시를 적재한다(테이블이 비어 있을 때만).
   # 로컬 시연 전용 — 운영/테스트에서는 꺼 둔다(기본 false).
   exhibition:
