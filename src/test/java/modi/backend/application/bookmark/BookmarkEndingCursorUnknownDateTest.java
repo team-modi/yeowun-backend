@@ -39,7 +39,7 @@ import modi.backend.support.response.Cursor;
  * 떨어져 그 커서가 아예 발급되지 않고 고장난 구현도 초록불로 지나간다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class BookmarkEndingCursorUnknownDateTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

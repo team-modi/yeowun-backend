@@ -21,7 +21,7 @@ import modi.backend.ingestion.infra.mock.MockPlaceHoursProvider;
  * 동시에 mock 고정 샘플이 우리 표시 규칙으로 {@code 매일 10:00 ~ 18:00 / 월 휴무}가 되는지 확인한다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class PlaceHoursProviderSelectionTest {
 
 	@Autowired

@@ -33,7 +33,7 @@ import modi.backend.domain.exhibition.genre.GenreProvider;
  * 케이스는 미분류 스윕 삭제(레거시 뒤채움 계약 제거)와 함께 선별 쿼리가 사라져 제거했다.)
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionGenreReadSwitchTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

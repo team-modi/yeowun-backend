@@ -12,7 +12,7 @@ import org.testcontainers.utility.DockerImageName;
  *
  * <ul>
  *   <li>테스트 클래스마다 @Container 를 띄우지 않는다 - 클래스 수만큼 컨테이너가 늘면 기동 시간이 스위트 시간의 대부분이 된다</li>
- *   <li>공유의 대가는 잔여물이라 스트림 키 삭제와 그룹 재생성이 매 테스트의 책임이 된다(IngestionTestSupport)</li>
+ *   <li>공유의 대가는 잔여물이라 스트림 키 삭제와 그룹 재생성이 매 테스트의 책임이 된다</li>
  * </ul>
  */
 @TestConfiguration(proxyBeanMethods = false)

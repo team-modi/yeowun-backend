@@ -35,7 +35,7 @@ import modi.backend.support.time.AppTime;
  * 전시를 이름으로 찾을 수 있어야 한다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionSearchFilterOngoingTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

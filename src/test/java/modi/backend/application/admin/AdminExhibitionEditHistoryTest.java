@@ -31,7 +31,7 @@ import modi.backend.support.error.CoreException;
  * 수정 이력은 <b>쓰기 전용</b>이라(응답에 안 나감) 기존 테스트에 보이지 않는다 — 여기서만 검증된다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class AdminExhibitionEditHistoryTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

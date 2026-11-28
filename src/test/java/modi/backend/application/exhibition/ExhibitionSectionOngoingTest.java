@@ -33,7 +33,7 @@ import modi.backend.support.time.AppTime;
  * OPENING_THIS_MONTH는 "앞으로 열릴 전시"가 목적이라 그대로 둔다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionSectionOngoingTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

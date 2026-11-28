@@ -42,7 +42,7 @@ import modi.backend.ingestion.domain.port.ExhibitionCatalogClient;
  */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(properties = {
-		"app.exhibition.enrich.scheduling-enabled=false",
+		"app.ingestion.messaging.auto-delivery=false",
 		"spring.jpa.properties.hibernate.generate_statistics=true"
 })
 class ExhibitionSliceCountTest {

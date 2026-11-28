@@ -49,7 +49,7 @@ import modi.backend.support.time.AppTime;
  * 그래야 동점 행을 가리키는 커서가 실제로 발급되고, 경계가 틀린 구현이 빨간불이 된다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionSortIndexOrderTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

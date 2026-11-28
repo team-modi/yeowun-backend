@@ -41,7 +41,7 @@ import modi.backend.support.time.AppTime;
  * 이 테스트는 그 세 가지(정렬, 조회수, 북마크 수)가 실제 DB에서 맞물리는지 본다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionPopularityTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

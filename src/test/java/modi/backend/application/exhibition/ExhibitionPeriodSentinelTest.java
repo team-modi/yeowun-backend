@@ -44,7 +44,7 @@ import modi.backend.support.time.AppTime;
  * 유효성은 "새 구현을 망가뜨리면 빨간불이 되는가"(변이 주입)로 보였다. 산출물의 반증 절에 기록한다.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.exhibition.enrich.scheduling-enabled=false")
+@SpringBootTest(properties = "app.ingestion.messaging.auto-delivery=false")
 class ExhibitionPeriodSentinelTest {
 
 	private static final AtomicInteger SEQ = new AtomicInteger(1);

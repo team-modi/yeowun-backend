@@ -21,7 +21,7 @@ import org.springframework.stereotype.Service;
  * <p><b>왜 갈랐나</b>: 한 클래스가 리포지토리 8개를 들고 있었고, 그중 작가·전시관·장르 분류기(AI)는 <b>등록에서만</b>
  * 쓰였다. 목록을 그리는 경로가 Gemini 클라이언트를 함께 들고 다닐 이유가 없다. 협력자가 갈리는 선을 그대로 잘랐다.
  *
- * <p>수집·보강 파이프라인은 ingestion 슬라이스({@code ExhibitionIngestionOrchestrator})가 따로 담당한다.
+ * <p>수집과 보강 파이프라인은 ingestion 슬라이스가 따로 담당한다.
  * 장소는 N:1, 상세는 1:1, 작가는 N:M 조인이라 응답 조립 시 애그리거트 루트 포트에서 읽어 모은다(API 계약 불변).
  */
 @Service

@@ -174,8 +174,8 @@ class CultureExhibitionClientTest {
 
 		CatalogPage result = client.fetchPage(CatalogFetchCriteria.of(ExhibitionRealm.EXHIBITION, 3, 3), 1);
 
-		// 어댑터가 미리 걸러 주면 불량 행이 낀 꽉 찬 페이지가 "덜 찬 페이지"로 보여 순회가 조기에 끊기고,
-		// 걸러진 seq가 빠져 "전량 known" 판정도 죽는다. 필터는 ExhibitionKoreaCultureService가 건다.
+		// 클라이언트가 미리 걸러 주면 불량 행이 낀 꽉 찬 페이지가 "덜 찬 페이지"로 보여 순회가 조기에 끊긴다.
+		// 필터는 수집 목록 어댑터(CultureCatalogAdapter)가 페이지를 받은 뒤 건다.
 		assertThat(result.items()).hasSize(3);
 		assertThat(result.totalCount()).isEqualTo(3);
 	}

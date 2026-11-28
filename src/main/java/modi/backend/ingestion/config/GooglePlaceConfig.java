@@ -31,7 +31,8 @@ import modi.backend.ingestion.infra.mock.MockPlaceHoursProvider;
 public class GooglePlaceConfig {
 
 	/** 연결 수립 상한(읽기 타임아웃과 별개) — 세 수집 클라이언트가 같은 값을 쓴다. */
-	private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
+	/** 연결 수립 상한. 수집 영업시간 단계의 call-timeout(연결 + 응답 시간 초과)이 이 값으로 계산된다. */
+	public static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
 
 	/**
 	 * 구글 Places 전용 RestClient. baseUrl·읽기 타임아웃(워커 스레드 장기 점유·부팅 지연 방지)을 설정에서 주입한다.

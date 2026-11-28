@@ -52,6 +52,13 @@ public class GenreSnapshot {
 	@Column(name = "classified_at", nullable = false)
 	private LocalDateTime classifiedAt;
 
+	/**
+	 * 이 값을 받은 새 수집 경로의 시도 번호(V65). 새 경로가 큰 시도의 값만 남기는 upsert로 쓰고 JPA는 읽기만 한다
+	 * (v1이 JPA로 쓰는 행은 기본값 0이라 새 경로의 첫 시도가 덮는다).
+	 */
+	@Column(name = "attempt_no", insertable = false, updatable = false)
+	private int attemptNo;
+
 	private GenreSnapshot(String externalId, GenreResult result, LocalDateTime classifiedAt) {
 		this.externalId = externalId;
 		copyFields(result, classifiedAt);
