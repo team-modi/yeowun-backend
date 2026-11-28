@@ -88,11 +88,11 @@ class CultureVendorArchiveTest extends IngestionIntegrationTest {
 	}
 
 	@Test
-	@DisplayName("기간이 뒤집혀 등록되지 않는 전시도 목록 원본은 남긴다(원본은 도메인 유효성과 무관하다)")
+	@DisplayName("기간이 뒤집혀 등록될 수 없는 전시는 수집을 시작하지 않지만 목록 원본은 남긴다(원본은 도메인 유효성과 무관하다)")
 	void collect_기간불량도_원본은_적재() {
 		String externalId = nextId();
 		LocalDate today = LocalDate.now();
-		// 종료일 < 시작일 — 도메인 불변식 위반이라 정규화가 등록하지 않는다.
+		// 종료일 < 시작일 — 도메인 불변식 위반이라 등록될 수 없어 수집을 시작하지 않는다(외부 호출 0, v1과 같음).
 		faults.answerCatalog(List.of(new CatalogExhibitionData(externalId, "역전 기간 전시", "장소", today,
 				today.minusDays(1), ExhibitionRegion.SEOUL, ExhibitionCategory.PAINTING, null, null, "기관", null, null,
 				null, "전시", "서울")));
@@ -100,6 +100,8 @@ class CultureVendorArchiveTest extends IngestionIntegrationTest {
 		collect.collect();
 		driver.runUntilQuiet();
 
+		assertThat(jdbc.queryForObject("select count(*) from exhibition_ingestion where external_id = ?", Integer.class,
+				externalId)).isZero(); // 수집을 시작하지 않는다
 		assertThat(exhibitionRepository.findByExternalId(externalId)).isEmpty(); // 도메인은 등록하지 않는다
 		assertThat(listRow(externalId).getTitle()).isEqualTo("역전 기간 전시"); // 원천이 뭐라고 했는지는 남는다
 	}

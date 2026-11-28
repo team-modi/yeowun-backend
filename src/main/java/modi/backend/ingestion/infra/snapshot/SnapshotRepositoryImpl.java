@@ -57,6 +57,11 @@ public class SnapshotRepositoryImpl implements SnapshotRepository {
 	}
 
 	@Override
+	public void updateList(CultureListSnapshot snapshot) {
+		listJpaRepository.save(snapshot);
+	}
+
+	@Override
 	public boolean existsList(String externalId) {
 		Integer count = jdbc.queryForObject("select count(*) from culture_list_snapshot where external_id = ?",
 				Integer.class, externalId);

@@ -21,6 +21,9 @@ public interface SnapshotRepository {
 	/** 목록 원본을 쓴다. 호출자의 트랜잭션에서, 같은 전시가 이미 있으면 UK가 막는다. */
 	void saveList(CatalogExhibitionData listed, LocalDateTime now);
 
+	/** 이미 있는 목록 원본의 변경을 저장한다(원천이 고친 값). */
+	void updateList(CultureListSnapshot snapshot);
+
 	boolean existsList(String externalId);
 
 	Optional<CultureListSnapshot> findList(String externalId);

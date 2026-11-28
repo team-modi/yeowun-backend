@@ -73,7 +73,7 @@ public class CollectFacade {
 		try {
 			return Boolean.TRUE.equals(tx.execute(status -> {
 				LocalDateTime now = LocalDateTime.now(clock);
-				if (!collectService.saveIfNew(listed, now)) {
+				if (!collectService.admit(listed, now)) {
 					return false;
 				}
 				orchestrator.startIngestion(listed.externalId(), now);
