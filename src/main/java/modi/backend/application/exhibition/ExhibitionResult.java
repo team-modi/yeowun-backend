@@ -193,7 +193,7 @@ public final class ExhibitionResult {
 		}
 
 		/**
-		 * 조회수만 갈아 끼운다. 캐시된 공용 상세는 담길 때의 조회수를 들고 있으므로, 응답에는
+		 * 조회수만 갈아 끼운다. 공용 상세는 조립할 때의 조회수를 들고 있으므로, 응답에는
 		 * 이번 조회를 더한 <b>DB의 현재 값</b>을 실어야 사용자가 보는 수가 바로 오른다.
 		 */
 		public Detail withViewCount(long value) {
@@ -202,19 +202,6 @@ public final class ExhibitionResult {
 					gpsX, gpsY, address, imgUrl, phone, value, sigungu, placeUrl, artistSummary, free,
 					bookmarked, recorded);
 		}
-	}
-
-	/**
-	 * - 캐시에 넣어도 되는지를 함께 들고 다니는 공용 상세
-	 *   - {@code cacheable}은 CATALOG일 때만 참
-	 *   - 호출부는 참일 때만 캐시에 넣음
-	 *
-	 * - 이 한 필드가 권한 판정을 대신함
-	 *   - 캐시에 있다 = CATALOG다 = 공개해도 되는 값
-	 *   - 그래서 히트 경로에서 권한을 다시 보지 않아도 됨
-	 *   - CUSTOM은 캐시에 들어간 적이 없어 항상 미스가 되고, loader가 판정함
-	 */
-	public record SharedDetail(Detail detail, boolean cacheable) {
 	}
 
 	/** 홈 배너 항목(E-10). 배너 이미지는 전시 포스터(posterUrl)를 사용한다. */
@@ -273,12 +260,4 @@ public final class ExhibitionResult {
 	private static String name(ExhibitionFormat format) {
 		return format == null ? null : format.name();
 	}
-
-    /**
-     * 홈 배너 목록(E-10)을 통째로 담는 그릇. 캐시가 {@code Class<T>}로 값을 꺼내는데
-     * {@code List<Banner>}는 제네릭이라 그 타입으로 표현되지 않아, 한 겹 감싼다.
-     * 감싼 김에 "캐시 값은 불변 record만"이라는 규율도 함께 지켜진다.
-     */
-    public record Banners(List<Banner> items) {
-    }
 }

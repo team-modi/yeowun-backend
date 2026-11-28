@@ -1,19 +1,14 @@
 package modi.backend.application.exhibition;
 
 import java.util.List;
-import java.util.Optional;
 import lombok.RequiredArgsConstructor;
-import modi.backend.application.exhibition.cache.ExhibitionCache;
 import modi.backend.application.exhibition.cache.ExhibitionCacheKey;
 import modi.backend.application.exhibition.cache.ExhibitionCacheStore;
-import modi.backend.application.exhibition.cache.ExhibitionListCacheResolver;
 import modi.backend.application.exhibition.custom.ExhibitionCustomService;
 import modi.backend.application.exhibition.detail.ExhibitionDetailService;
 import modi.backend.application.exhibition.ranking.ExhibitionRankingService;
 import modi.backend.application.exhibition.list.ExhibitionListService;
 import modi.backend.domain.exhibition.catalog.ExhibitionSort;
-import modi.backend.support.cache.CacheManager;
-import modi.backend.support.cache.MyCache;
 import org.springframework.stereotype.Service;
 
 /**
@@ -35,7 +30,6 @@ public class ExhibitionFacade {
     private final ExhibitionRankingService exhibitionRankingService;
     private final ExhibitionDetailService exhibitionDetailService;
     private final ExhibitionCustomService exhibitionCustomService;
-    private final CacheManager cacheManager;
     private final ExhibitionCacheStore exhibitionCacheStore;
 
     /**
@@ -48,50 +42,9 @@ public class ExhibitionFacade {
     /**
      * - 목록/탐색(5.2)
      *   - 필터 미지정 시 오늘 진행 중인 전시를 기본 노출
-     *   - 총 건수는 {@link #count}가 따로 줌(그쪽은 캐시하지 않아 항상 실시간)
      *
-     * - 필터 없는 첫 페이지만 캐시를 탐
-     *   - 대상 판정은 {@link ExhibitionListCacheResolver}
-     *   - 대상이 아니면 원본 입력 그대로 서비스로 내려감(요청자도 유지 — 관심 표시가 사라지지 않게)
-     *
-     * - 캐시에는 익명 결과를 담고, 요청자의 관심 여부는 캐시 밖에서 덮어씀
-     *   - 로더 입력에서 요청자를 지우는 것이 {@link #anonymous}
-     *   - 꺼낸 뒤 덮어쓰는 것이 {@code personalize}
-     *   - 캐시에 개인화가 섞이면 먼저 도착한 사용자의 관심 상태가 전 사용자에게 나감
-     *
-     * - 트랜잭션을 걸지 않음
-     *   - 캐시를 파사드에 올린 이유가 적중한 요청이 트랜잭션 프록시를 지나지 않게 하는 것
-     *   - 여기 걸면 그 이득이 통째로 사라짐
-     */
-    public ExhibitionResult.ListPage search(ExhibitionCriteria.Search criteria) {
-        if (exhibitionCacheStore.isEnabled()) {
-            return searchWithRedisCache(criteria);
-        }
-        Optional<MyCache> cache = ExhibitionListCacheResolver.resolve(criteria);
-        if (cache.isEmpty()) {
-            return exhibitionListService.search(criteria);
-        }
-        ExhibitionResult.ListPage shared = cacheManager.getOrPut(
-                cache.get(), ExhibitionCache.ENTRY_KEY, ExhibitionResult.ListPage.class,
-                () -> exhibitionListService.search(anonymous(criteria)));
-
-        return exhibitionListService.personalize(shared, criteria.requesterId());
-    }
-
-    /**
-     * - 이 조회를 캐시가 서빙하는가(캐시 스위치가 켜져 있고, 캐시 대상 모양인가)
-     *   - 화면 쪽이 "작은 첫 페이지를 캐시된 기본 크기 페이지에서 잘라 줄지"를 정할 때 묻는다
-     *   - 어떤 모양이 캐시 대상인지는 {@link ExhibitionListCacheResolver} 하나가 알고, 여기는 그 답을 옮기기만 함
-     */
-    public boolean servesFromCache(ExhibitionCriteria.Search criteria) {
-        if (exhibitionCacheStore.isEnabled()) {
-            return isCachedFirstPage(criteria) || isCachedSectionFirstPage(criteria);
-        }
-        return cacheManager.isEnabled() && ExhibitionListCacheResolver.resolve(criteria).isPresent();
-    }
-
-    /**
-     * - Redis 캐시 경로(Look Aside). 캐시하는 것은 둘
+     * - Redis 캐시(Look Aside)에서 읽는 것은 셋. 키는 모두 7개({@link ExhibitionCacheKey})
+     *   - 메인 화면 섹션 첫 페이지: 섹션마다 키 하나. 섹션은 자기 조건의 건수를 가져 페이지와 건수를 한 키에 담는다
      *   - 필터 없는 탐색 첫 페이지: 정렬마다 키 하나(최신순, 종료 임박순, 인기순)
      *   - 필터 없는 목록의 전체 건수: 키 하나. 정렬, 커서와 무관해 2페이지 이후도 같은 키를 쓴다
      *
@@ -101,12 +54,20 @@ public class ExhibitionFacade {
      * - 필터가 붙었거나 거리순이면 캐시를 타지 않고 한 트랜잭션에서 목록과 건수를 읽는다
      *
      * - 캐시에는 요청자를 지운 공용 결과만 담고, 북마크 여부는 꺼낸 뒤 덮어쓴다
+     *   - 로더 입력에서 요청자를 지우는 것이 {@link #anonymous}, 꺼낸 뒤 덮어쓰는 것이 {@code personalize}
+     *   - 캐시에 개인화가 섞이면 먼저 도착한 사용자의 북마크 상태가 전 사용자에게 나감
      *   - 캐시를 타지 않은 목록은 조립할 때 이미 요청자 기준이라 다시 덮어쓰지 않는다
      *
-     * - 홈 섹션 첫 페이지는 스위치가 켜졌을 때만 캐시한다
-     *   - 섹션은 자기 조건의 건수를 가져 페이지와 건수를 한 키에 담는다
+     * - 캐시 스위치가 꺼져 있으면 Redis를 보지 않고 요청마다 DB에서 읽는다(비상 정지)
+     *
+     * - 트랜잭션을 걸지 않음
+     *   - 캐시를 파사드에 올린 이유가 적중한 요청이 트랜잭션 프록시를 지나지 않게 하는 것
+     *   - 여기 걸면 그 이득이 통째로 사라짐
      */
-    private ExhibitionResult.ListPage searchWithRedisCache(ExhibitionCriteria.Search criteria) {
+    public ExhibitionResult.ListPage search(ExhibitionCriteria.Search criteria) {
+        if (!exhibitionCacheStore.isEnabled()) {
+            return exhibitionListService.search(criteria);
+        }
         if (isCachedSectionFirstPage(criteria)) {
             ExhibitionResult.ListPage shared = exhibitionCacheStore.getOrLoad(
                     ExhibitionCacheKey.section(criteria.section()), ExhibitionResult.ListPage.class,
@@ -125,6 +86,15 @@ public class ExhibitionFacade {
                 ExhibitionCacheKey.firstPage(criteria.sort()), ExhibitionResult.ListPage.class,
                 () -> exhibitionListService.findPage(anonymous(criteria)));
         return exhibitionListService.personalize(shared.withTotalCount(totalCount), criteria.requesterId());
+    }
+
+    /**
+     * - 이 조회를 캐시가 서빙하는가(캐시 스위치가 켜져 있고, 캐시 대상 모양인가)
+     *   - 화면 쪽이 "작은 첫 페이지를 캐시된 기본 크기 페이지에서 잘라 줄지"를 정할 때 묻는다
+     */
+    public boolean servesFromCache(ExhibitionCriteria.Search criteria) {
+        return exhibitionCacheStore.isEnabled()
+                && (isCachedFirstPage(criteria) || isCachedSectionFirstPage(criteria));
     }
 
     /** 필터 없는 탐색 첫 페이지(기본 크기, 커서 없음, DB가 정렬하는 정렬)인가. */
@@ -148,49 +118,26 @@ public class ExhibitionFacade {
 
     /**
      * - 홈 배너(E-10). 오늘 진행 중인 전시 중 최근 3일 조회수 상위 최대 3개(동점은 개막일 최신순)
-     *   - 응답 형식은 예전 그대로, 고르는 기준만 누적 조회수에서 랭킹 순위판으로 바뀜
-     *   - 캐시는 랭킹 재계산 직후 {@link #rebuildRankings}가 지우고, 다음 조회가 새 순위로 적재함
+     *   - 캐시하지 않고 요청마다 랭킹 순위판(Redis)과 전시(DB, id 조회)를 읽는다
+     *   - 5분마다 다시 만든 순위가 다음 조회부터 바로 보인다
      */
     public List<ExhibitionResult.Banner> banners() {
-        return cacheManager.getOrPut(
-                        ExhibitionCache.HomeBanners.INSTANCE, ExhibitionCache.ENTRY_KEY,
-                        ExhibitionResult.Banners.class,
-                        () -> new ExhibitionResult.Banners(exhibitionRankingService.banners()))
-                .items();
+        return exhibitionRankingService.banners();
     }
 
     /**
      * - 상세(5.3). 없으면 404, 타인의 CUSTOM이면 403
      *
-     * - 캐시에는 CATALOG의 공용 조립부만 담음
-     *   - 캐시 히트가 곧 공개 전시라는 증명이라 히트 경로에서 권한을 다시 보지 않아도 됨
-     *   - CUSTOM은 캐시에 들어간 적이 없어 항상 미스로 떨어지고, 그때 loader가 권한을 판정
+     * - 캐시하지 않고 요청마다 DB에서 조립한다
+     *   - 영업시간, 가격처럼 DB와 어긋나면 안 되는 값이고, 조립 쿼리가 id 조회라 캐시로 얻는 이득이 작다
      *
-     * - {@code getOrPut}이 아니라 {@code get} + 조건부 {@code put}을 씀
-     *   - {@code getOrPut}은 loader가 만든 값을 무조건 넣어 CUSTOM까지 담김
-     *   - 여기서만은 "넣을지 말지"를 호출부가 정해야 함
+     * - 조회수는 {@code personalize}가 조회마다 DB에서 +1 함(인기 점수의 한 축, V62)
      *
-     * - 상세 캐시는 Redis 하나뿐(로컬 복사본 없음) — 조회 순서는 Redis → DB
-     *
-     * - 조회수는 V62부터 {@code personalize}가 조회마다 DB에서 +1 함(인기 점수의 한 축)
-     *   - 히트 시 조립 쿼리(SELECT)는 나가지 않지만, 조회수 UPDATE 한 문장은 히트여도 나감
-     *   - 쓰기 트랜잭션이라 읽기 복제본이 아니라 원본으로 감
-     *
-     * - 랭킹 기록도 Redis에만 감 (캐시 히트 여부와 무관하게 조회 1번 = 기록 1번)
+     * - 랭킹 기록은 Redis에만 감 (조회 1번 = 기록 1번)
      */
     public ExhibitionResult.Detail getDetail(ExhibitionCriteria.Detail criteria) {
-        String key = String.valueOf(criteria.exhibitionId());
-        ExhibitionResult.Detail shared = cacheManager.get(
-                ExhibitionCache.ExhibitionDetail.INSTANCE, key, ExhibitionResult.Detail.class);
-
-        if (shared == null) {
-            ExhibitionResult.SharedDetail assembled = exhibitionDetailService.assembleShared(
-                    criteria.exhibitionId(), criteria.requesterId());
-            shared = assembled.detail();
-            if (assembled.cacheable()) {
-                cacheManager.put(ExhibitionCache.ExhibitionDetail.INSTANCE, key, shared);
-            }
-        }
+        ExhibitionResult.Detail shared = exhibitionDetailService.assembleShared(
+                criteria.exhibitionId(), criteria.requesterId());
         ExhibitionResult.Detail detail = exhibitionDetailService.personalize(shared, criteria.requesterId());
         exhibitionRankingService.recordView(detail);
         return detail;
@@ -218,33 +165,24 @@ public class ExhibitionFacade {
     }
 
     /**
-     * - 랭킹 순위판을 원본에서 다시 만들고 홈 배너 캐시를 지움(5분 배치 진입점)
+     * - 랭킹 순위판을 원본에서 다시 만듦(5분 배치 진입점)
      *   - 두 앱이 각자 불러도 결과가 같아 락을 두지 않음
-     *   - 지우기는 재계산이 끝난 뒤에만 함 (반쯤 만든 순위로 배너가 다시 적재되지 않게)
-     *   - 새 값을 넣지 않고 지우기만 함 — 다음 조회가 새 순위로 적재함(Cache-Aside)
-     *   - 두 앱이 각자 5분마다 돌아 각자의 L1 배너도 함께 지워짐
+     *   - 홈 배너는 캐시하지 않아, 다음 조회가 새 순위를 바로 읽음
      */
     public ExhibitionResult.RankingRebuild rebuildRankings() {
-        ExhibitionResult.RankingRebuild result = exhibitionRankingService.rebuildAll();
-        cacheManager.evict(ExhibitionCache.HomeBanners.INSTANCE, ExhibitionCache.ENTRY_KEY);
-        return result;
+        return exhibitionRankingService.rebuildAll();
     }
 
     /**
-     * - 목록 캐시 7종을 지움(관리자 수동 진입점)
-     *   - Redis의 목록과 이 서버의 L1 목록을 지움. 다른 서버의 L1은 L1 TTL(10분)로 만료됨
+     * - 목록 캐시 키 7개를 지움(관리자 수동 진입점)
+     *   - 캐시는 Redis 하나뿐이라 삭제 한 번으로 두 서버가 함께 새 값을 봄
      *   - DB를 직접 고친 뒤 목록을 바로 새로 보이게 할 때 씀
      *
      * - 사용자 요청이 아니지만 진입점은 파사드에 둠
      *   - interfaces가 application 내부 컴포넌트를 직접 부르지 않게 하기 위함
      */
     public void evictListCaches() {
-        for (MyCache list : ExhibitionCache.LISTS) {
-            cacheManager.evict(list, ExhibitionCache.ENTRY_KEY);
-        }
-        if (exhibitionCacheStore.isEnabled()) {
-            exhibitionCacheStore.evict(ExhibitionCacheKey.all());
-        }
+        exhibitionCacheStore.evict(ExhibitionCacheKey.all());
     }
 
     /**
@@ -254,7 +192,7 @@ public class ExhibitionFacade {
      *
      * - 요청자 외의 필드를 흘리거나 뒤바꾸면 캐시 키와 내용이 어긋남
      *   - 예: {@code section}을 흘리면 "무료 전시" 키에 전체 목록이 담김
-     *   - 전부 {@code String}이라 컴파일로는 안 잡힘 — {@code ExhibitionFacadeSearchCacheTest}가 record를 통째로 비교
+     *   - 전부 {@code String}이라 컴파일로는 안 잡힘 — {@code ExhibitionFacadeRedisCacheTest}가 record를 통째로 비교
      */
     private static ExhibitionCriteria.Search anonymous(ExhibitionCriteria.Search c) {
         return new ExhibitionCriteria.Search(c.keyword(), c.section(), c.period(), c.region(), c.category(),

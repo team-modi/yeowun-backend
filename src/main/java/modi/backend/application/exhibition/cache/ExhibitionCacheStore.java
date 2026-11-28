@@ -35,13 +35,18 @@ import tools.jackson.databind.ObjectMapper;
  * - Redis 장애가 요청 실패로 이어지지 않는다
  *   - 조회 실패와 역직렬화 실패는 미스로 취급해 DB에서 읽고, 저장과 삭제 실패는 로그만 남긴다
  *
- * - 기본은 꺼져 있다({@code app.exhibition-cache.enabled})
+ * - 스위치({@code app.exhibition-cache.enabled})를 끄면 호출부가 이 저장소를 거치지 않고 요청마다 DB에서 읽는다(비상 정지)
+ *
+ * - 조회 결과(hit, miss, load, wait, fallback)와 삭제 결과(success, failure)를 서버마다 센다
+ *   - 관리자 화면의 캐시 현황이 이 값을 읽는다
+ *   - 삭제가 실패한 키는 TTL 동안 옛 값일 수 있어, 실패를 조용히 묻지 않으려는 것
  */
 @Slf4j
 @Component
 public class ExhibitionCacheStore {
 
 	private static final String METRIC = "yeowun.exhibition.cache";
+	private static final String EVICT_METRIC = "yeowun.exhibition.cache.evict";
 	private static final String KEY_PREFIX = "yeowun:exhibition:";
 
 	/** 락 만료 시간. 평소 DB 조회(수십 ms)보다 충분히 길고, 락을 잡은 서버가 죽었을 때 기다릴 수 있는 시간이다. */
@@ -70,8 +75,8 @@ public class ExhibitionCacheStore {
 	@Autowired
 	public ExhibitionCacheStore(StringRedisTemplate redisTemplate, ObjectMapper objectMapper,
 			MeterRegistry meterRegistry,
-			@Value("${app.exhibition-cache.enabled:false}") boolean enabled,
-			@Value("${app.exhibition-cache.sections:false}") boolean sections,
+			@Value("${app.exhibition-cache.enabled:true}") boolean enabled,
+			@Value("${app.exhibition-cache.sections:true}") boolean sections,
 			@Value("${app.exhibition-cache.lock:true}") boolean lock,
 			@Value("${app.exhibition-cache.ttl:30m}") Duration ttl) {
 		this(redisTemplate, objectMapper, meterRegistry, enabled, sections, lock, ttl, LEASE, POLL, WAIT);
@@ -100,6 +105,32 @@ public class ExhibitionCacheStore {
 	/** 홈 섹션 첫 페이지도 캐시하는가. */
 	public boolean cachesSections() {
 		return enabled && sections;
+	}
+
+	public Duration ttl() {
+		return ttl;
+	}
+
+	/** 이 키가 지금 Redis에 올라가 있는가(관리자 화면의 적재 확인용). Redis 장애면 false. */
+	public boolean exists(String key) {
+		try {
+			return Boolean.TRUE.equals(redisTemplate.hasKey(key));
+		} catch (RuntimeException e) {
+			return false;
+		}
+	}
+
+	/** 이 서버가 센 조회 결과 누계(hit, miss, load, wait, fallback). 아직 한 번도 없었으면 0. */
+	public long counted(String key, String result) {
+		io.micrometer.core.instrument.Counter counter = meterRegistry.find(METRIC)
+				.tag("cache", cacheTag(key)).tag("result", result).counter();
+		return counter == null ? 0L : (long) counter.count();
+	}
+
+	/** 이 서버가 센 삭제 결과 누계(success, failure). */
+	public long evictCounted(String result) {
+		io.micrometer.core.instrument.Counter counter = meterRegistry.find(EVICT_METRIC).tag("result", result).counter();
+		return counter == null ? 0L : (long) counter.count();
 	}
 
 	public <T> T getOrLoad(String key, Class<T> type, Supplier<T> loader) {
@@ -149,7 +180,9 @@ public class ExhibitionCacheStore {
 	public void evict(Collection<String> keys) {
 		try {
 			redisTemplate.delete(keys);
+			meterRegistry.counter(EVICT_METRIC, "result", "success").increment();
 		} catch (RuntimeException e) {
+			meterRegistry.counter(EVICT_METRIC, "result", "failure").increment();
 			log.warn("전시 목록 캐시 삭제 실패, TTL({}) 안에 만료된다", ttl, e);
 		}
 	}
@@ -208,7 +241,10 @@ public class ExhibitionCacheStore {
 	}
 
 	private void count(String key, String result) {
-		String cache = key.startsWith(KEY_PREFIX) ? key.substring(KEY_PREFIX.length()) : key;
-		meterRegistry.counter(METRIC, "cache", cache, "result", result).increment();
+		meterRegistry.counter(METRIC, "cache", cacheTag(key), "result", result).increment();
+	}
+
+	private static String cacheTag(String key) {
+		return key.startsWith(KEY_PREFIX) ? key.substring(KEY_PREFIX.length()) : key;
 	}
 }

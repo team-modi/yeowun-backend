@@ -1,8 +1,8 @@
 package modi.backend.application.exhibition.cache;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -19,13 +19,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
-import modi.backend.support.cache.CacheManager;
-import modi.backend.support.cache.MyCache;
-
 /**
  * - 전시가 바뀐 뒤 무엇을 지우는지 고정
- *   - 관리자 수정: 그 전시의 상세 + 목록 7종
- *   - 수집 등록: 목록 7종(상세는 아직 캐시에 없음)
+ *   - 관리자 수정, 수집 등록: 목록 캐시 키 7개
+ *   - 캐시 스위치가 꺼져 있으면 Redis를 부르지 않음
  *
  * - AFTER_COMMIT이라는 사실 자체를 테스트로 박아 둠
  *   - 커밋 전에 지우면 커밋 전의 다른 조회가 옛 값을 다시 적재해 삭제가 헛일이 됨
@@ -35,33 +32,41 @@ import modi.backend.support.cache.MyCache;
 class ExhibitionCacheEvictListenerTest {
 
 	@Mock
-	private CacheManager cacheManager;
-	@Mock
 	private ExhibitionCacheStore exhibitionCacheStore;
 
 	@InjectMocks
 	private ExhibitionCacheEvictListener listener;
 
 	@Test
-	@DisplayName("관리자 수정: 그 전시의 상세와 목록 7종을 지운다")
-	void 관리자수정_상세와목록() {
+	@DisplayName("관리자 수정: 목록 캐시 키 7개를 지운다")
+	void 관리자수정_목록() {
+		given(exhibitionCacheStore.isEnabled()).willReturn(true);
+
 		listener.handle(new ExhibitionAdminUpdatedEvent(42L));
 
-		verify(cacheManager).evict(ExhibitionCache.ExhibitionDetail.INSTANCE, "42");
-		for (MyCache list : ExhibitionCache.LISTS) {
-			verify(cacheManager).evict(list, ExhibitionCache.ENTRY_KEY);
-		}
+		verify(exhibitionCacheStore).evict(ExhibitionCacheKey.all());
+		assertThat(ExhibitionCacheKey.all()).hasSize(7);
 	}
 
 	@Test
-	@DisplayName("수집 등록: 목록 7종을 지우고 상세는 건드리지 않는다")
-	void 수집등록_목록만() {
+	@DisplayName("수집 등록: 목록 캐시 키 7개를 지운다")
+	void 수집등록_목록() {
+		given(exhibitionCacheStore.isEnabled()).willReturn(true);
+
 		listener.handle(new ExhibitionRegisteredEvent(42L));
 
-		for (MyCache list : ExhibitionCache.LISTS) {
-			verify(cacheManager).evict(list, ExhibitionCache.ENTRY_KEY);
-		}
-		verify(cacheManager, never()).evict(eq(ExhibitionCache.ExhibitionDetail.INSTANCE), anyString());
+		verify(exhibitionCacheStore).evict(ExhibitionCacheKey.all());
+	}
+
+	@Test
+	@DisplayName("캐시 스위치가 꺼져 있으면 Redis를 부르지 않는다")
+	void 스위치가_꺼지면_지우지_않는다() {
+		given(exhibitionCacheStore.isEnabled()).willReturn(false);
+
+		listener.handle(new ExhibitionAdminUpdatedEvent(42L));
+		listener.handle(new ExhibitionRegisteredEvent(42L));
+
+		verify(exhibitionCacheStore, never()).evict(anyCollection());
 	}
 
 	@ParameterizedTest

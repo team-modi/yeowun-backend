@@ -28,13 +28,14 @@ import modi.backend.application.exhibition.custom.ExhibitionCustomService;
 import modi.backend.application.exhibition.detail.ExhibitionDetailService;
 import modi.backend.application.exhibition.list.ExhibitionListService;
 import modi.backend.application.exhibition.ranking.ExhibitionRankingService;
-import modi.backend.support.cache.CacheManager;
 
 /**
- * - Redis 캐시 경로가 무엇을 캐시에서 읽고 무엇을 DB에서 읽는지 고정
+ * - 목록 조회가 무엇을 캐시에서 읽고 무엇을 DB에서 읽는지 고정
+ *   - 메인 화면 섹션 첫 페이지: 페이지와 건수를 한 키에서
  *   - 필터 없는 첫 페이지: 목록과 전체 건수를 각각 캐시에서
  *   - 필터 없는 2페이지 이후: 목록은 DB(건수 쿼리 없이), 전체 건수는 캐시에서
- *   - 필터가 붙은 목록: 캐시를 타지 않고 예전처럼 한 번에
+ *   - 필터가 붙은 목록, 거리순: 캐시를 타지 않고 한 번에
+ *   - 캐시 스위치가 꺼지면: Redis를 보지 않고 전부 DB에서
  *
  * - 캐시에 담기는 값은 요청자를 지운 공용 결과여야 함(먼저 온 사용자의 북마크가 굳지 않게)
  */
@@ -50,8 +51,6 @@ class ExhibitionFacadeRedisCacheTest {
 	private ExhibitionDetailService exhibitionDetailService;
 	@Mock
 	private ExhibitionCustomService exhibitionCustomService;
-	@Mock
-	private CacheManager cacheManager;
 	@Mock
 	private ExhibitionCacheStore exhibitionCacheStore;
 
@@ -162,5 +161,44 @@ class ExhibitionFacadeRedisCacheTest {
 		verify(exhibitionListService).search(거리순);
 		verify(exhibitionCacheStore, never()).getOrLoad(anyString(), any(), any());
 		assertThat(facade.servesFromCache(거리순)).isFalse();
+	}
+
+	@Test
+	@DisplayName("캐시 스위치가 꺼지면 Redis를 보지 않고 요청 그대로 DB에서 읽는다(비상 정지)")
+	void 스위치가_꺼지면_DB에서() {
+		given(exhibitionCacheStore.isEnabled()).willReturn(false);
+		ExhibitionCriteria.Search 첫페이지 = 조회(null, null, "latest", null);
+		given(exhibitionListService.search(첫페이지)).willReturn(목록);
+
+		ExhibitionResult.ListPage result = facade.search(첫페이지);
+
+		assertThat(result).isEqualTo(목록);
+		verify(exhibitionListService).search(첫페이지); // 요청자 유지
+		verify(exhibitionCacheStore, never()).getOrLoad(anyString(), any(), any());
+		assertThat(facade.servesFromCache(첫페이지)).isFalse();
+	}
+
+	@Test
+	@DisplayName("캐시 대상은 필터 없는 기본 크기 첫 화면뿐이다")
+	void 캐시_대상_판정() {
+		given(exhibitionCacheStore.cachesSections()).willReturn(true);
+
+		assertThat(facade.servesFromCache(조회(null, null, "latest", null))).as("탐색 최신순 첫 페이지").isTrue();
+		assertThat(facade.servesFromCache(조회(null, null, null, null))).as("정렬 미지정은 최신순").isTrue();
+		assertThat(facade.servesFromCache(조회(null, null, "ending", null))).as("종료 임박순").isTrue();
+		assertThat(facade.servesFromCache(조회(null, null, "popular", null))).as("인기순").isTrue();
+		assertThat(facade.servesFromCache(조회("free", null, "latest", null))).as("무료 섹션").isTrue();
+		assertThat(facade.servesFromCache(조회("ending-soon", null, null, null))).as("곧 끝나는 섹션").isTrue();
+		assertThat(facade.servesFromCache(조회("opening-this-month", null, "latest", null))).as("이번 달 신규 섹션").isTrue();
+
+		assertThat(facade.servesFromCache(조회(null, null, "latest", "커서"))).as("2페이지 이후").isFalse();
+		assertThat(facade.servesFromCache(조회(null, "SEOUL", "latest", null))).as("지역 필터").isFalse();
+		assertThat(facade.servesFromCache(조회("free", null, "popular", null))).as("섹션은 최신순 한 벌만").isFalse();
+		assertThat(facade.servesFromCache(new ExhibitionCriteria.Search("모네", null, null, null, null, null,
+				"latest", null, null, null, null, 요청자))).as("검색어").isFalse();
+		assertThat(facade.servesFromCache(new ExhibitionCriteria.Search(null, null, null, null, null, null,
+				"latest", null, null, null, 30, 요청자))).as("기본 크기가 아닌 요청").isFalse();
+		assertThat(facade.servesFromCache(new ExhibitionCriteria.Search(null, null, null, null, null, null,
+				"latest", null, null, null, null, null))).as("비로그인도 같은 캐시").isTrue();
 	}
 }

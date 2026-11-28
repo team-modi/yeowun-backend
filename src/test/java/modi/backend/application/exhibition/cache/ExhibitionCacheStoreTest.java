@@ -80,6 +80,10 @@ class ExhibitionCacheStoreTest {
 			List<String> keys = inv.getArgument(1);
 			return redis.remove(keys.get(0), inv.<String>getArgument(2)) ? 1L : 0L; // 자기 토큰일 때만 삭제
 		});
+		lenient().when(redisTemplate.hasKey(anyString())).thenAnswer(inv -> {
+			failIfDown();
+			return redis.containsKey(inv.<String>getArgument(0));
+		});
 		lenient().when(redisTemplate.delete(anyCollection())).thenAnswer(inv -> {
 			failIfDown();
 			Collection<String> keys = inv.getArgument(0);
@@ -287,6 +291,38 @@ class ExhibitionCacheStoreTest {
 
 		redisDown.set(true);
 		store.evict(ExhibitionCacheKey.all());
+	}
+
+	@Test
+	@DisplayName("계측: 조회 결과와 삭제 결과를 세어 관리자 화면이 읽게 한다")
+	void 조회와_삭제_결과를_센다() {
+		ExhibitionCacheStore store = store(true);
+
+		store.getOrLoad(KEY, Long.class, () -> 22776L); // 미스 → DB 조회
+		store.getOrLoad(KEY, Long.class, () -> 22776L); // 적중
+		store.evict(List.of(KEY));
+		redisDown.set(true);
+		store.evict(List.of(KEY));
+
+		assertThat(store.counted(KEY, "miss")).isEqualTo(1);
+		assertThat(store.counted(KEY, "load")).isEqualTo(1);
+		assertThat(store.counted(KEY, "hit")).isEqualTo(1);
+		assertThat(store.counted(KEY, "fallback")).as("한 번도 없던 결과는 0").isZero();
+		assertThat(store.evictCounted("success")).isEqualTo(1);
+		assertThat(store.evictCounted("failure")).isEqualTo(1);
+	}
+
+	@Test
+	@DisplayName("적재 확인: 키가 Redis에 있으면 참이고, Redis가 죽어 있으면 거짓이다")
+	void 적재_여부를_알려준다() {
+		ExhibitionCacheStore store = store(true);
+		assertThat(store.exists(KEY)).isFalse();
+
+		store.getOrLoad(KEY, Long.class, () -> 22776L);
+		assertThat(store.exists(KEY)).isTrue();
+
+		redisDown.set(true);
+		assertThat(store.exists(KEY)).isFalse();
 	}
 
 	@Test
