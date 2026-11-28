@@ -76,8 +76,8 @@ class IngestionPolicyTest {
 		policy.requireLongerThanLongestCall(messaging.reclaimIdle());
 		// 블로킹 읽기는 Redis 명령 응답 상한(spring.data.redis.timeout)보다 짧아야 유휴 폴링마다 시간 초과가 나지 않는다.
 		assertThat(messaging.consumer().block()).isLessThan(binder.bind("spring.data.redis.timeout", Duration.class).get());
-		// 이 커밋에서는 아직 운영에서 끈다(환경 변수가 없으면 false).
-		assertThat(binder.bind("app.ingestion.messaging.auto-delivery", Boolean.class).get()).isFalse();
+		// 운영은 켠다(환경 변수가 없으면 true). 테스트는 테스트 속성이 끈다.
+		assertThat(binder.bind("app.ingestion.messaging.auto-delivery", Boolean.class).get()).isTrue();
 	}
 
 	@Test

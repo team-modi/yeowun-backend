@@ -178,8 +178,9 @@ app:
     # 수집 오케스트레이션(상세 → 장르와 영업시간 → 정규화 및 저장). outbox, 릴레이, Redis Streams(collect.*)로 단계를 지시하고 결과를 받는다.
     messaging:
       # 비상 정지 스위치. 끄면 릴레이, 소비 루프(넘겨받기, 재지시, DLQ 보관 포함), 목록 수집 스케줄러가 모두 뜨지 않는다.
-      #   테스트는 끄고 직접 민다. 이 커밋에서는 아직 운영에서 끈다(운영 켜짐은 다음 커밋).
-      auto-delivery: ${INGESTION_AUTO_DELIVERY:false}
+      #   운영과 로컬은 켜고(로컬은 공급자가 mock이고 로컬 시드 모드라 목록 수집은 건너뛴다), 테스트는 끄고 직접 민다.
+      #   운영에서 멈추려면 서버 .env에 INGESTION_AUTO_DELIVERY=false를 넣고 앱만 다시 띄운다(compose.yaml 주석 참고).
+      auto-delivery: ${INGESTION_AUTO_DELIVERY:true}
       # 컨슈머 이름의 앞부분. 비우면 호스트명 + 임의 8자(인스턴스마다 달라야 미확인 목록이 갈린다).
       instance-id: ${INGESTION_INSTANCE_ID:}
       relay: {interval: 200ms, batch-size: 50, batch-deadline: 3s}
