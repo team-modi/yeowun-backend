@@ -3,6 +3,7 @@ package modi.backend.ingestion.infra.throttle;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -85,6 +86,35 @@ class PermitGateTest extends IngestionIntegrationTest {
 
 		issuer.issue(policy, 7_500);
 		assertThat(gate.acquire("w")).as("마감 뒤라도 허가가 있으면 Gemini").contains(Lane.PRIMARY);
+	}
+
+	@Test
+	void reclaimedCommand_waitsForAPermitAtMostTheLimit_thenGoesPrimaryWithoutOne() {
+		// 넘겨받은 커맨드는 이미 미확인 목록에 있다. 허가를 오래 기다리면 reclaim-idle이 지나 다른 컨슈머가 또 넘겨받아 외부 API를
+		// 두 번 부르므로, 상한(reclaim-idle − call-timeout)까지만 기다리고 허가 없이 주 공급자로 간다(429면 회로가 OpenAI로 넘긴다)
+		RedisStreamGate gate = new RedisStreamGate(new GatePolicy(GENRE, WORKERS, 8, LocalTime.of(11, 0),
+				Duration.ofMillis(400)), redis, reader, TEN);
+
+		long started = System.nanoTime();
+		Lane lane = assertTimeoutPreemptively(Duration.ofSeconds(3), () -> gate.acquireWithin("w", Duration.ofMillis(500),
+				() -> true));
+		Duration took = Duration.ofNanos(System.nanoTime() - started);
+
+		assertThat(lane).isEqualTo(Lane.PRIMARY);
+		assertThat(took).as("한 번에 400ms씩 기다려도 상한 500ms를 넘기지 않는다(넘기면 800ms)")
+				.isBetween(Duration.ofMillis(450), Duration.ofMillis(700));
+	}
+
+	@Test
+	void reclaimedCommand_takesThePermit_whenOneComesWithinTheLimit_andStopsWhenShuttingDown() {
+		GatePolicy policy = policy(LocalTime.of(11, 0));
+		RedisStreamGate gate = new RedisStreamGate(policy, redis, reader, TEN);
+		new PermitIssuer(List.of(policy), redis, TEN).issue(policy, 7_500);
+
+		assertThat(gate.acquireWithin("w", Duration.ofSeconds(25), () -> true)).isEqualTo(Lane.PRIMARY);
+		assertThat(gate.acquire("w2")).as("한 장은 한 번만").isEmpty();
+		assertThatThrownBy(() -> gate.acquireWithin("w", Duration.ofSeconds(25), () -> false))
+				.isInstanceOf(IllegalStateException.class);
 	}
 
 	@Test

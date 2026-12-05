@@ -17,7 +17,6 @@ import modi.backend.ingestion.domain.orchestration.IngestionPolicy;
 import modi.backend.ingestion.domain.orchestration.IngestionProperties;
 import modi.backend.ingestion.domain.step.IngestionQueues;
 import modi.backend.ingestion.domain.step.StepType;
-import modi.backend.ingestion.domain.throttle.Lane;
 import modi.backend.ingestion.domain.throttle.PermitGate;
 import modi.backend.ingestion.domain.throttle.PermitGates;
 import modi.backend.ingestion.messaging.MessagingProperties;
@@ -72,6 +71,9 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 		for (StepType stepType : policy.flow().stepTypes()) {
 			StreamName stream = IngestionQueues.commandOf(stepType);
 			Optional<PermitGate> gate = gates.of(stream, IngestionQueues.WORKERS);
+			// 넘겨받은 커맨드는 이 시간 안에 허가를 받지 못하면 허가 없이 부른다. 더 기다리면 부르는 동안 reclaim-idle이 지나
+			// 다른 컨슈머가 또 넘겨받는다(기동 검사가 reclaim-idle > call-timeout을 보장한다)
+			Duration reclaimedWait = reclaimIdle.minus(policy.policyOf(stepType).callTimeout());
 			for (int i = 0; i < policy.policyOf(stepType).workers(); i++) {
 				String consumer = "%s-%s-%d".formatted(id, stepType.queueSuffix(), i);
 				if (gate.isPresent()) {
@@ -81,7 +83,7 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 											.map(lane -> commandConsumer.pollOnce(stream, consumer, block, lane))
 											.orElse(0),
 									() -> commandConsumer.reclaimOnce(stream, consumer, reclaimIdle,
-											() -> awaitLane(permits, consumer))));
+											() -> permits.acquireWithin(consumer, reclaimedWait, () -> running))));
 				} else {
 					spawn(stepType.queueSuffix() + "-worker-" + i,
 							() -> consume(() -> commandConsumer.pollOnce(stream, consumer, block),
@@ -124,17 +126,6 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 		} catch (RuntimeException failure) {
 			log.warn("수집 컨슈머 그룹을 만들지 못했습니다. 소비 루프가 다시 읽을 때 만듭니다.", failure);
 		}
-	}
-
-	/** 넘겨받은 커맨드에 쓸 허가. 받을 때까지(마감 뒤면 OVERFLOW까지) 다시 청하고, 종료 중이면 그만둔다. */
-	private Lane awaitLane(PermitGate permits, String consumer) {
-		while (running) {
-			Optional<Lane> lane = permits.acquire(consumer);
-			if (lane.isPresent()) {
-				return lane.get();
-			}
-		}
-		throw new IllegalStateException("stopped while waiting for a permit");
 	}
 
 	private void every(Duration interval, Runnable task) {

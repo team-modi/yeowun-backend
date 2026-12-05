@@ -1,5 +1,6 @@
 package modi.backend.ingestion.infra.throttle;
 
+import java.time.Duration;
 import java.util.Optional;
 
 import io.micrometer.core.instrument.Counter;
@@ -35,6 +36,13 @@ final class MeteredPermitGate implements PermitGate {
 	@Override
 	public Optional<Lane> acquire(String consumer) {
 		Optional<Lane> lane = took.record(() -> delegate.acquire(consumer));
+		count(lane);
+		return lane;
+	}
+
+	@Override
+	public Optional<Lane> acquire(String consumer, Duration atMost) {
+		Optional<Lane> lane = took.record(() -> delegate.acquire(consumer, atMost));
 		count(lane);
 		return lane;
 	}

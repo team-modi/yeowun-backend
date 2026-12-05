@@ -56,11 +56,17 @@ final class RedisStreamGate implements PermitGate {
 
 	@Override
 	public Optional<Lane> acquire(String consumer) {
+		return acquire(consumer, policy.waitChunk());
+	}
+
+	@Override
+	public Optional<Lane> acquire(String consumer, Duration atMost) {
 		LocalTime now = LocalTime.now(clock);
 		Duration budget = policy.waitBudget(now);
 		StreamReadOptions options = StreamReadOptions.empty().count(1).autoAcknowledge();
 		if (!budget.isZero()) {
-			options = options.block(budget.compareTo(MIN_BLOCK) < 0 ? MIN_BLOCK : budget);
+			Duration block = budget.compareTo(atMost) <= 0 ? budget : atMost;
+			options = options.block(block.compareTo(MIN_BLOCK) < 0 ? MIN_BLOCK : block);
 		}
 		if (!read(consumer, options).isEmpty()) {
 			return Optional.of(Lane.PRIMARY);
