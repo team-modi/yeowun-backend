@@ -30,9 +30,9 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 import modi.backend.TestcontainersConfiguration;
-import modi.backend.domain.exhibition.genre.GenreClassifier;
 import modi.backend.ingestion.domain.external.CultureCatalogClient;
 import modi.backend.ingestion.domain.external.CultureDetailClient;
+import modi.backend.ingestion.domain.external.IngestionGenreClassifier;
 import modi.backend.ingestion.domain.external.PlaceHoursClient;
 import modi.backend.ingestion.application.OrchestrationFacade;
 import modi.backend.ingestion.event.ExhibitionRegistered;
@@ -103,7 +103,7 @@ public abstract class IngestionIntegrationTest {
 	protected PlaceHoursClient hoursClient;
 
 	@MockitoBean(name = "ingestionGenreClassifier")
-	protected GenreClassifier genreClassifier;
+	protected IngestionGenreClassifier genreClassifier;
 
 	protected final FakeExternalApis faults = new FakeExternalApis();
 

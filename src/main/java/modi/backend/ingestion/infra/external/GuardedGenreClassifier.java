@@ -14,6 +14,8 @@ import modi.backend.domain.audit.ExternalApiOutcome;
 import modi.backend.domain.exhibition.genre.GenreClassificationRequest;
 import modi.backend.domain.exhibition.genre.GenreClassifier;
 import modi.backend.domain.exhibition.genre.GenreResult;
+import modi.backend.ingestion.domain.external.IngestionGenreClassifier;
+import modi.backend.ingestion.domain.throttle.Lane;
 
 /**
  * 새 수집 경로의 장르 분류(Gemini, 호출 제한이나 회로 거절이면 OpenAI, 글 12번). 사용자 전시가 쓰는 v1 폴백 체인
@@ -25,12 +27,13 @@ import modi.backend.domain.exhibition.genre.GenreResult;
  *   <li>Gemini가 429를 주거나 회로(A 또는 B)가 거절하면 OpenAI로 분류한다</li>
  *   <li>그 밖의 Gemini 실패(재시도를 다 쓴 5xx, 시간 초과, 4xx)는 넘기지 않고 실패로 보고해 오케스트레이터가 다시 지시한다</li>
  *   <li>OpenAI에는 재시도와 회로를 걸지 않고, 실패는 보통 분류대로 보고한다</li>
+ *   <li>허가 게이트가 OVERFLOW로 보낸 실행(마감이 지나 허가 없이 온 것)은 Gemini를 부르지 않고 OpenAI로 바로 분류한다</li>
  * </ul>
  *
  * <p>두 클라이언트는 이 경로 전용 연결(응답 시간 초과 app.ingestion.genre.timeout)로 만든 인스턴스다. 호출마다 감사 한 행을
  * 남긴다(GEMINI, OPENAI). 실패는 {@link ExternalApiErrors}가 수집의 말로 바꾼다.
  */
-public class GuardedGenreClassifier implements GenreClassifier {
+public class GuardedGenreClassifier implements IngestionGenreClassifier {
 
 	private final GenreClassifier gemini;
 	private final GenreClassifier openAi;
@@ -68,6 +71,16 @@ public class GuardedGenreClassifier implements GenreClassifier {
 				throw ExternalApiErrors.toException("genre", failure);
 			}
 		}
+		return openAi(request);
+	}
+
+	/** 마감이 지나 허가 없이 온 실행(OVERFLOW)은 Gemini와 그 보호(재시도, 회로)를 건너뛰고 OpenAI로 바로 분류한다. */
+	@Override
+	public GenreResult classify(GenreClassificationRequest request, Lane lane) {
+		return lane == Lane.OVERFLOW ? openAi(request) : classify(request);
+	}
+
+	private GenreResult openAi(GenreClassificationRequest request) {
 		return ExternalApiErrors.translate("openai",
 				() -> audited(ExternalApi.OPENAI, openAiModel, request, () -> openAi.classify(request)));
 	}

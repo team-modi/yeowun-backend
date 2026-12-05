@@ -2,6 +2,7 @@ package modi.backend.ingestion.interfaces.delivery;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.springframework.stereotype.Component;
 
@@ -10,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import modi.backend.ingestion.application.StepExecutionFacade;
 import modi.backend.ingestion.domain.step.IngestionQueues;
 import modi.backend.ingestion.domain.step.StepMessageMapper;
+import modi.backend.ingestion.domain.throttle.Lane;
 import modi.backend.ingestion.messaging.MessagingProperties;
 import modi.backend.ingestion.messaging.StreamMessage;
 import modi.backend.ingestion.messaging.StreamName;
@@ -33,19 +35,32 @@ public class StepCommandConsumer {
 	/** 한 번 읽어 처리한 레코드 수를 돌려준다. block이 null이면 기다리지 않는다. */
 	public int pollOnce(StreamName stream, String consumer, Duration block) {
 		return handle(stream, reader.read(stream, IngestionQueues.WORKERS, consumer,
-				properties.consumer().commandReadCount(), block));
+				properties.consumer().commandReadCount(), block), () -> Lane.PRIMARY);
+	}
+
+	/**
+	 * 허가 게이트에서 차선을 받은 뒤 커맨드 한 건만 읽어 그 차선으로 처리한다. 허가 한 장이 커맨드 한 건이다.
+	 * 읽을 커맨드가 없으면 받은 허가는 쓰지 않고 버린다.
+	 */
+	public int pollOnce(StreamName stream, String consumer, Duration block, Lane lane) {
+		return handle(stream, reader.read(stream, IngestionQueues.WORKERS, consumer, 1, block), () -> lane);
 	}
 
 	/** 처리하다 종료된 워커의 커맨드를 넘겨받아 처리한다. */
 	public int reclaimOnce(StreamName stream, String consumer, Duration minIdle) {
-		return handle(stream, reclaimer.reclaim(stream, IngestionQueues.WORKERS, consumer, minIdle,
-				properties.consumer().commandReadCount()));
+		return reclaimOnce(stream, consumer, minIdle, () -> Lane.PRIMARY);
 	}
 
-	private int handle(StreamName stream, List<StreamMessage> messages) {
+	/** 넘겨받은 커맨드마다 laneOf로 허가를 받아 처리한다(넘겨받을 게 없으면 허가를 청하지 않는다). */
+	public int reclaimOnce(StreamName stream, String consumer, Duration minIdle, Supplier<Lane> laneOf) {
+		return handle(stream, reclaimer.reclaim(stream, IngestionQueues.WORKERS, consumer, minIdle,
+				properties.consumer().commandReadCount()), laneOf);
+	}
+
+	private int handle(StreamName stream, List<StreamMessage> messages, Supplier<Lane> laneOf) {
 		for (StreamMessage message : messages) {
 			try {
-				execution.execute(message.eventId(), StepMessageMapper.command(message.fields()));
+				execution.execute(message.eventId(), StepMessageMapper.command(message.fields()), laneOf.get());
 				reader.ack(stream, IngestionQueues.WORKERS, message.recordId());
 			} catch (RuntimeException unexpected) {
 				log.warn("커맨드를 처리하지 못해 확인하지 않습니다. stream={} externalId={} delivery={}", stream.key(),
