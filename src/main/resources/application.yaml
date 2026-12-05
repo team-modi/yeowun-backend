@@ -192,6 +192,10 @@ app:
       reclaim-idle: 70s
       max-deliveries: 3
       outbox-retention: 1d
+      # 수집 스트림 하나의 메시지 수 상한. 발행(XADD)마다 앞쪽을 대략 잘라(MAXLEN ~) 지우지 못한 메시지가 끝없이 쌓이지 않게 한다.
+      #   보통은 확인 직후 XDEL로 지워 길이가 동시 지시 상한 근처다. 확인 뒤 XDEL 전에 멈추거나 읽는 워커가 없으면 남는다.
+      #   살아 있는 커맨드는 단계마다 max-in-flight(최대 20)까지라 이 값보다 훨씬 적어 자를 일이 없다. 한 건 약 200B라 스트림당 약 2MB다.
+      stream-max-length: 10000
     steps:
       # 서버 한 대만 남아도 ceil(max-in-flight ÷ workers) × call-timeout < timeout 이어야 한다(기동 때 검사).
       # max-attempts는 처음 1번과 재시도 3번이다. call-timeout은 @Retry와 fallback을 포함한 워커 호출 한 번의 진짜 상한이다:
