@@ -76,7 +76,7 @@ class AutoDeliverySwitchTest extends IngestionIntegrationTest {
 						PermitIssuer.class)
 				.withBean(OutboxRelay.class, () -> mock(OutboxRelay.class))
 				.withBean(MessagingProperties.class,
-						() -> new MessagingProperties(true, "switch-test", null, null, null, 0, null))
+						() -> new MessagingProperties(true, "switch-test", null, null, null, 0, null, 0))
 				.withBean(java.time.Clock.class, java.time.Clock::systemDefaultZone)
 				.withBean(OrchestrationFacade.class, () -> mock(OrchestrationFacade.class))
 				.withBean(StepCommandConsumer.class, () -> mock(StepCommandConsumer.class))

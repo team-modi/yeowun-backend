@@ -174,7 +174,7 @@ class OutboxRelayTest extends IngestionIntegrationTest {
 
 	private OutboxRelay relayWith(Duration batchDeadline, StreamPublisher publisher) {
 		MessagingProperties properties = new MessagingProperties(false, "test",
-				new MessagingProperties.Relay(Duration.ofMillis(200), 100, batchDeadline), null, null, 0, null);
+				new MessagingProperties.Relay(Duration.ofMillis(200), 100, batchDeadline), null, null, 0, null, 0);
 		return new OutboxRelay(outboxRepository, publisher, properties, clock);
 	}
 
