@@ -213,6 +213,22 @@ app:
     # 하루 한 번의 목록 수집. 1분마다 남았는지 확인한다(재배포로 01시를 놓쳐도 그날 안에 돈다). 8번 시도하면 장애가 약 1시간 반
     #   이어져도 그날 안에 수집한다. 두 대가 함께 확인해도 collect_run(날짜) 잠금으로 한 대만 맡는다.
     collect: {start-at: "01:00", lease: 5m, max-attempts: 8, backoff: {base: 1m, max: 30m, jitter-ratio: 0.2}}
+    # 장르 AI 호출 속도 제한(무료 Gemini 10 RPM). 장르 워커는 커맨드를 읽기 전에 허가 스트림(collect.permit.genre)에서
+    #   허가 한 장을 XREADGROUP BLOCK NOACK로 받는다. 서버마다 발급기가 허가 간격(1분 8장이면 7.5초)의 칸마다 칸 시작 시각을 ID로
+    #   올리고, 같은 칸은 먼저 올린 한 대만 성공해 서버가 몇 대든 칸마다 한 장이다.
+    #   mode: stream(게이트 켬), none(게이트 없음).
+    #   게이트를 켜면 max-in-flight × 허가 간격 + ceil(max-in-flight ÷ workers) × call-timeout < timeout 이어야 한다(기동 검사).
+    #   ⚠️ gates는 목록이다. 환경 변수나 명령줄로 gates[0]의 키 하나만 주면 목록 전체가 그 원소 하나로 바뀌어 stream, group이 비고
+    #     기동이 실패한다. 운영에서 바꾸는 값은 아래 자리표시자(INGESTION_*)로만 바꾼다.
+    throttle:
+      mode: none
+      gates:
+        - stream: collect.cmd.genre
+          group: workers
+          rate-per-minute: 8          # 10 RPM 중 2는 사용자 전시 분류(같은 키와 모델을 허가 없이 씀) 몫
+          # KST. 이 시각 전엔 허가를 기다리고, 이 시각부터 자정까지는 기다리지 않는다(허가가 없으면 OpenAI). 00:00부터 다시 기다린다
+          primary-until: "${INGESTION_GENRE_PRIMARY_UNTIL:06:00}"
+          wait-chunk: 1500ms          # 한 번 기다리는 상한. spring.data.redis.timeout(5s)보다 짧아야 한다(기동 검사)
     # 새 경로 전용 장르 AI 연결의 응답 시간 초과(사용자 전시가 쓰는 공유 연결 60초와 따로)
     genre:
       timeout: 10s

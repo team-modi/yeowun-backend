@@ -3,6 +3,7 @@ package modi.backend.ingestion.interfaces.delivery;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.IntSupplier;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,6 +17,9 @@ import modi.backend.ingestion.domain.orchestration.IngestionPolicy;
 import modi.backend.ingestion.domain.orchestration.IngestionProperties;
 import modi.backend.ingestion.domain.step.IngestionQueues;
 import modi.backend.ingestion.domain.step.StepType;
+import modi.backend.ingestion.domain.throttle.Lane;
+import modi.backend.ingestion.domain.throttle.PermitGate;
+import modi.backend.ingestion.domain.throttle.PermitGates;
 import modi.backend.ingestion.messaging.MessagingProperties;
 import modi.backend.ingestion.messaging.StreamName;
 
@@ -24,7 +28,8 @@ import modi.backend.ingestion.messaging.StreamName;
  *
  * <ul>
  *   <li>오케스트레이터: 결과 소비 스레드(results개)와 재지시 스레드 하나</li>
- *   <li>워커: 순서에 있는 단계마다 설정한 워커 수만큼의 스레드(장르처럼 느린 단계만 따로 늘리거나 줄인다)</li>
+ *   <li>워커: 순서에 있는 단계마다 설정한 워커 수만큼의 스레드(장르처럼 느린 단계만 따로 늘리거나 줄인다). 허가 게이트가 걸린
+ *       큐(장르)의 워커는 허가를 먼저 받고 커맨드를 한 건 읽는다</li>
  *   <li>DLQ: 처리 불가 메시지를 보관하는 스레드 하나</li>
  * </ul>
  * 큐를 읽는 스레드는 모두 10초마다 다른 컨슈머가 남긴 미확인 메시지를 넘겨받는다.
@@ -46,6 +51,7 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 	private final IngestionPolicy policy;
 	private final IngestionProperties ingestion;
 	private final MessagingProperties messaging;
+	private final PermitGates gates;
 
 	private final List<Thread> threads = new ArrayList<>();
 	private volatile boolean running;
@@ -65,11 +71,22 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 		}
 		for (StepType stepType : policy.flow().stepTypes()) {
 			StreamName stream = IngestionQueues.commandOf(stepType);
+			Optional<PermitGate> gate = gates.of(stream, IngestionQueues.WORKERS);
 			for (int i = 0; i < policy.policyOf(stepType).workers(); i++) {
 				String consumer = "%s-%s-%d".formatted(id, stepType.queueSuffix(), i);
-				spawn(stepType.queueSuffix() + "-worker-" + i,
-						() -> consume(() -> commandConsumer.pollOnce(stream, consumer, block),
-								() -> commandConsumer.reclaimOnce(stream, consumer, reclaimIdle)));
+				if (gate.isPresent()) {
+					PermitGate permits = gate.get();
+					spawn(stepType.queueSuffix() + "-worker-" + i,
+							() -> consume(() -> permits.acquire(consumer)
+											.map(lane -> commandConsumer.pollOnce(stream, consumer, block, lane))
+											.orElse(0),
+									() -> commandConsumer.reclaimOnce(stream, consumer, reclaimIdle,
+											() -> awaitLane(permits, consumer))));
+				} else {
+					spawn(stepType.queueSuffix() + "-worker-" + i,
+							() -> consume(() -> commandConsumer.pollOnce(stream, consumer, block),
+									() -> commandConsumer.reclaimOnce(stream, consumer, reclaimIdle)));
+				}
 			}
 		}
 		String keeper = id + "-dead-letters";
@@ -107,6 +124,17 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 		} catch (RuntimeException failure) {
 			log.warn("수집 컨슈머 그룹을 만들지 못했습니다. 소비 루프가 다시 읽을 때 만듭니다.", failure);
 		}
+	}
+
+	/** 넘겨받은 커맨드에 쓸 허가. 받을 때까지(마감 뒤면 OVERFLOW까지) 다시 청하고, 종료 중이면 그만둔다. */
+	private Lane awaitLane(PermitGate permits, String consumer) {
+		while (running) {
+			Optional<Lane> lane = permits.acquire(consumer);
+			if (lane.isPresent()) {
+				return lane.get();
+			}
+		}
+		throw new IllegalStateException("stopped while waiting for a permit");
 	}
 
 	private void every(Duration interval, Runnable task) {
