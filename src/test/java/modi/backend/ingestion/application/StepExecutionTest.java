@@ -36,6 +36,7 @@ import modi.backend.ingestion.domain.step.IngestionQueues;
 import modi.backend.ingestion.domain.step.StepCommand;
 import modi.backend.ingestion.domain.step.StepMessageMapper;
 import modi.backend.ingestion.domain.step.StepType;
+import modi.backend.ingestion.domain.throttle.Lane;
 import modi.backend.ingestion.support.FakeExternalApis;
 import modi.backend.ingestion.support.FakeExternalApis.Detail;
 import modi.backend.ingestion.support.IngestionIntegrationTest;
@@ -366,6 +367,18 @@ class StepExecutionTest extends IngestionIntegrationTest {
 				.isEqualTo(items);
 		assertThat(jdbc.queryForObject("select count(distinct exhibition_place_id) from exhibitions where external_id in ("
 				+ ids + ")", Integer.class)).isEqualTo(1);
+	}
+
+	@Test
+	void overflowLane_reachesGenreClassifier() {
+		// 허가 게이트가 정한 차선이 커맨드 실행을 거쳐 장르 분류기까지 온다(대역은 OVERFLOW면 OpenAI가 답한 것으로 남긴다)
+		collect.register(listed("A1"));
+		execute(command("A1", DETAIL_COLLECTION, 1));
+
+		assertThat(execution.execute(UUID.randomUUID().toString(), command("A1", GENRE_CLASSIFICATION, 1), Lane.OVERFLOW))
+				.isEqualTo(StepExecutionFacade.Outcome.COMPLETED);
+
+		assertThat(jdbc.queryForObject("select genre_provider from genre_snapshot", String.class)).isEqualTo("OPENAI");
 	}
 
 	private static void await(CyclicBarrier barrier) {

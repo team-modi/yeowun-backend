@@ -18,9 +18,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.Lifecycle;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.util.ClassUtils;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.PostConstruct;
 import modi.backend.ingestion.application.CollectFacade;
 import modi.backend.ingestion.application.OrchestrationFacade;
@@ -30,6 +33,9 @@ import modi.backend.ingestion.domain.orchestration.IngestionProperties;
 import modi.backend.ingestion.domain.orchestration.RetryBackoff;
 import modi.backend.ingestion.domain.orchestration.StepPolicy;
 import modi.backend.ingestion.domain.step.StepType;
+import modi.backend.ingestion.domain.throttle.PermitGates;
+import modi.backend.ingestion.domain.throttle.ThrottleProperties;
+import modi.backend.ingestion.infra.throttle.PermitIssuer;
 import modi.backend.ingestion.interfaces.delivery.DeadLetterConsumer;
 import modi.backend.ingestion.interfaces.delivery.IngestionConsumerLoops;
 import modi.backend.ingestion.interfaces.delivery.StepCommandConsumer;
@@ -43,12 +49,12 @@ import modi.backend.ingestion.support.IngestionIntegrationTest;
 
 /**
  * 비상 정지(안전 규칙 4, 결정 D13): {@code app.ingestion.messaging.auto-delivery} 하나로 목록 수집 스케줄러, 릴레이, 컨슈머 루프,
- * 넘겨받기, 재지시 주기가 모두 멈춘다. 넘겨받기와 재지시 주기는 컨슈머 루프({@link IngestionConsumerLoops}) 안에서 돈다.
+ * 넘겨받기, 재지시 주기, 장르 허가 발급기가 모두 멈춘다. 넘겨받기와 재지시 주기는 컨슈머 루프({@link IngestionConsumerLoops}) 안에서 돈다.
  */
 class AutoDeliverySwitchTest extends IngestionIntegrationTest {
 
 	private static final List<Class<?>> DELIVERY = List.of(OutboxRelayLoop.class, IngestionConsumerLoops.class,
-			CollectScheduler.class);
+			CollectScheduler.class, PermitIssuer.class);
 	private static final String KEY = "app.ingestion.messaging.auto-delivery";
 	private static final List<Class<?>> STARTUP_HOOKS = List.of(Lifecycle.class, ApplicationRunner.class,
 			CommandLineRunner.class, InitializingBean.class, SmartInitializingSingleton.class);
@@ -66,7 +72,8 @@ class AutoDeliverySwitchTest extends IngestionIntegrationTest {
 	@Test
 	void switchTurnsEveryDeliveryLoopOnAndOff() {
 		ApplicationContextRunner runner = new ApplicationContextRunner()
-				.withUserConfiguration(OutboxRelayLoop.class, IngestionConsumerLoops.class, CollectScheduler.class)
+				.withUserConfiguration(OutboxRelayLoop.class, IngestionConsumerLoops.class, CollectScheduler.class,
+						PermitIssuer.class)
 				.withBean(OutboxRelay.class, () -> mock(OutboxRelay.class))
 				.withBean(MessagingProperties.class,
 						() -> new MessagingProperties(true, "switch-test", null, null, null, 0, null))
@@ -78,7 +85,11 @@ class AutoDeliverySwitchTest extends IngestionIntegrationTest {
 				.withBean(StreamGroupInitializer.class, () -> mock(StreamGroupInitializer.class))
 				.withBean(IngestionPolicy.class, AutoDeliverySwitchTest::policy)
 				.withBean(IngestionProperties.class, () -> new IngestionProperties(null, null, null, null, null))
-				.withBean(CollectFacade.class, () -> mock(CollectFacade.class));
+				.withBean(CollectFacade.class, () -> mock(CollectFacade.class))
+				.withBean(PermitGates.class, PermitGates::none)
+				.withBean(ThrottleProperties.class, () -> new ThrottleProperties(null, null))
+				.withBean(StringRedisTemplate.class, () -> mock(StringRedisTemplate.class))
+				.withBean(MeterRegistry.class, SimpleMeterRegistry::new);
 
 		runner.run(context -> DELIVERY.forEach(type -> assertThat(context).as("키 없음").doesNotHaveBean(type)));
 		runner.withPropertyValues(KEY + "=false")

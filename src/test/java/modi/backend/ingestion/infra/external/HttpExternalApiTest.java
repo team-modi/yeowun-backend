@@ -1,6 +1,7 @@
 package modi.backend.ingestion.infra.external;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -30,6 +31,7 @@ import modi.backend.ingestion.config.AiModelConfig;
 import modi.backend.ingestion.config.KoreaCultureInformationClientConfig;
 import modi.backend.ingestion.domain.data.CultureDetailPayload;
 import modi.backend.ingestion.domain.external.ExternalApiException;
+import modi.backend.ingestion.domain.throttle.Lane;
 import modi.backend.ingestion.infra.ai.GeminiClient;
 import modi.backend.ingestion.infra.ai.OpenAiClient;
 import modi.backend.ingestion.infra.culture.CultureApiErrorHandler;
@@ -216,6 +218,21 @@ class HttpExternalApiTest {
 				&& log.getOutcome() == ExternalApiOutcome.FAILED));
 		verify(recorder).record(argThat(log -> log.getApi() == ExternalApi.OPENAI
 				&& log.getOutcome() == ExternalApiOutcome.SUCCESS));
+	}
+
+	@Test
+	void overflowLane_callsOpenAiOnly_andAuditsIt() {
+		// 마감이 지나 허가 없이 온 실행은 Gemini를 부르지 않고 OpenAI로 바로 분류한다
+		openAi.enqueue(openAiAnswer("사진"));
+
+		GenreResult result = genre.classify(GENRE_REQUEST, Lane.OVERFLOW);
+
+		assertThat(result.provider()).isEqualTo(GenreProvider.OPENAI);
+		assertThat(result.genreKeyword()).isEqualTo("사진");
+		assertThat(gemini.getRequestCount()).isZero();
+		verify(recorder).record(argThat(log -> log.getApi() == ExternalApi.OPENAI
+				&& log.getOutcome() == ExternalApiOutcome.SUCCESS));
+		verify(recorder, times(1)).record(any());
 	}
 
 	@Test

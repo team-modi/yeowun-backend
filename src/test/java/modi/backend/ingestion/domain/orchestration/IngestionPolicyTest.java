@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.time.LocalTime;
 import java.util.EnumMap;
 import java.util.Map;
 
@@ -13,11 +14,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.core.io.ClassPathResource;
 
 import modi.backend.ingestion.config.GooglePlaceConfig;
 import modi.backend.ingestion.config.KoreaCultureInformationClientConfig;
 import modi.backend.ingestion.domain.step.StepType;
+import modi.backend.ingestion.domain.throttle.GatePolicy;
+import modi.backend.ingestion.domain.throttle.ThrottleProperties;
 import modi.backend.ingestion.messaging.MessagingProperties;
 
 class IngestionPolicyTest {
@@ -61,10 +65,11 @@ class IngestionPolicyTest {
 
 		IngestionPolicy policy = IngestionPolicy.from(IngestionFlow.STANDARD,
 				binder.bind("app.ingestion", IngestionProperties.class).get());
-		// 시도 상한은 모든 단계가 처음 1번과 재시도 3번이다. 동시 지시 상한(장르 6건은 호출 속도 제한)은 그대로 두고 응답 기한을 맞춘다.
+		// 시도 상한은 모든 단계가 처음 1번과 재시도 3번이다. 장르 동시 지시 상한 3건은 허가 게이트의 기동 검사에 맞춘 값이다
+		// (applicationYaml_throttle_passesTheStartupCheck_andKeepsTheGateList).
 		// call-timeout의 계산은 callTimeout_coversTheWorkersRetryAndFallback이 본다.
 		assertThat(policy.policyOf(StepType.DETAIL_COLLECTION)).isEqualTo(policy(2, 305, 60, 10, 1 + 3));
-		assertThat(policy.policyOf(StepType.GENRE_CLASSIFICATION)).isEqualTo(policy(2, 140, 45, 6, 1 + 3));
+		assertThat(policy.policyOf(StepType.GENRE_CLASSIFICATION)).isEqualTo(policy(2, 140, 45, 3, 1 + 3));
 		assertThat(policy.policyOf(StepType.HOURS_COLLECTION)).isEqualTo(policy(2, 90, 15, 10, 1 + 3));
 		assertThat(policy.policyOf(StepType.NORMALIZATION)).isEqualTo(policy(1, 30, 1, 20, 1 + 3));
 
@@ -78,6 +83,39 @@ class IngestionPolicyTest {
 		assertThat(messaging.consumer().block()).isLessThan(binder.bind("spring.data.redis.timeout", Duration.class).get());
 		// 운영은 켠다(환경 변수가 없으면 true). 테스트는 테스트 속성이 끈다.
 		assertThat(binder.bind("app.ingestion.messaging.auto-delivery", Boolean.class).get()).isTrue();
+	}
+
+	@Test
+	void applicationYaml_throttle_passesTheStartupCheck_andKeepsTheGateList() throws IOException {
+		Binder binder = applicationYaml(Map.of());
+		ThrottleProperties throttle = binder.bind("app.ingestion.throttle", ThrottleProperties.class).get();
+		IngestionPolicy policy = IngestionPolicy.from(IngestionFlow.STANDARD,
+				binder.bind("app.ingestion", IngestionProperties.class).get());
+		StepPolicy genre = policy.policyOf(StepType.GENRE_CLASSIFICATION);
+		Duration redisTimeout = binder.bind("spring.data.redis.timeout", Duration.class).get();
+		Duration reclaimIdle = binder.bind("app.ingestion.messaging.reclaim-idle", Duration.class).get();
+
+		// 운영, 로컬, 테스트 모두 게이트를 켠다(비상 정지는 INGESTION_THROTTLE_MODE=none)
+		assertThat(throttle.mode()).isEqualTo(ThrottleProperties.Mode.STREAM);
+		GatePolicy gate = genreGate(throttle);
+		assertThat(gate.primaryUntil()).isEqualTo(LocalTime.of(6, 0));
+		// 기동 검사와 같은 조건: 한 번 기다리는 시간 < Redis 명령 대기 한도, 허가 대기 + 호출 < 응답 기한(3 × 7.5초 + 2 × 45초 = 112.5초)
+		assertThat(gate.waitChunk()).isLessThan(redisTimeout);
+		assertThat(gate.worstWait(genre)).isEqualTo(Duration.ofMillis(112_500)).isLessThan(genre.timeout());
+		// 넘겨받은 장르 커맨드의 허가 대기 상한(reclaim-idle − call-timeout)은 한 번 기다리는 시간보다 길다
+		assertThat(reclaimIdle.minus(genre.callTimeout())).isEqualTo(Duration.ofSeconds(25)).isGreaterThan(gate.waitChunk());
+
+		// 운영에서 바꾸는 두 값은 목록 밖 키(mode)와 원소 안 자리표시자(primary-until)라 목록이 yaml 그대로 남는다
+		ThrottleProperties fromEnv = applicationYaml(Map.of("INGESTION_THROTTLE_MODE", "none",
+				"INGESTION_GENRE_PRIMARY_UNTIL", "07:00")).bind("app.ingestion.throttle", ThrottleProperties.class).get();
+		assertThat(fromEnv.mode()).isEqualTo(ThrottleProperties.Mode.NONE);
+		assertThat(genreGate(fromEnv)).isEqualTo(new GatePolicy(gate.stream(), gate.group(), gate.ratePerMinute(),
+				LocalTime.of(7, 0), gate.waitChunk()));
+
+		// 함정: 목록 원소의 키 하나를 환경 변수로 직접 주면 목록 전체가 그 원소 하나로 바뀌어 stream, group이 빈다
+		ThrottleProperties broken = applicationYaml(Map.of("APP_INGESTION_THROTTLE_GATES_0_PRIMARY_UNTIL", "07:00"))
+				.bind("app.ingestion.throttle", ThrottleProperties.class).get();
+		assertThatThrownBy(broken::policies).isInstanceOf(IllegalArgumentException.class);
 	}
 
 	@Test
@@ -159,6 +197,26 @@ class IngestionPolicyTest {
 		new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yaml"))
 				.forEach(environment.getPropertySources()::addLast);
 		return Binder.get(environment);
+	}
+
+	/** 환경 변수를 이 값들로만 둔 application.yaml(기계의 실제 환경 변수는 보지 않는다). */
+	private static Binder applicationYaml(Map<String, Object> env) throws IOException {
+		StandardEnvironment environment = new StandardEnvironment();
+		environment.getPropertySources().replace(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+				new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, env));
+		new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yaml"))
+				.forEach(environment.getPropertySources()::addLast);
+		return Binder.get(environment);
+	}
+
+	private static GatePolicy genreGate(ThrottleProperties throttle) {
+		assertThat(throttle.policies()).hasSize(1);
+		GatePolicy gate = throttle.policies().getFirst();
+		assertThat(gate.stream().key()).isEqualTo("collect.cmd.genre");
+		assertThat(gate.group().key()).isEqualTo("workers");
+		assertThat(gate.ratePerMinute()).isEqualTo(8);
+		assertThat(gate.waitChunk()).isEqualTo(Duration.ofMillis(1500));
+		return gate;
 	}
 
 	private static IngestionPolicy ingestionPolicy(Map<StepType, StepPolicy> policies) {

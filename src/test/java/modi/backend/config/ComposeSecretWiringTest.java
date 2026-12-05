@@ -77,6 +77,22 @@ class ComposeSecretWiringTest {
 				.doesNotEndWith(":-'");
 	}
 
+	@Test
+	@DisplayName("장르 허가 게이트 스위치와 기준 시각은 빈 문자열로 덮이지 않도록 compose 기본값을 갖는다")
+	void genre_throttle_env_has_non_empty_compose_default() {
+		// ⚠️ 빈 문자열이 넘어가면 mode는 null로 묶여 게이트가 조용히 꺼지고, 기준 시각은 비어 기동이 실패한다
+		for (String service : APP_SERVICES) {
+			List<String> declared = appServiceEnvironment(service);
+			for (String key : List.of("INGESTION_THROTTLE_MODE", "INGESTION_GENRE_PRIMARY_UNTIL")) {
+				String entry = declared.stream()
+						.filter(e -> e.startsWith(key + "="))
+						.findFirst()
+						.orElseThrow(() -> new AssertionError("compose.yaml " + service + "에 " + key + " 선언이 없다"));
+				assertThat(entry).as(key).contains(":-").doesNotContain(":-}");
+			}
+		}
+	}
+
 	/** compose.yaml의 {@code services.<앱>.environment} 목록을 읽는다(YAML 앵커는 SnakeYAML이 해소). */
 	@SuppressWarnings("unchecked")
 	private static List<String> appServiceEnvironment(String serviceName) {

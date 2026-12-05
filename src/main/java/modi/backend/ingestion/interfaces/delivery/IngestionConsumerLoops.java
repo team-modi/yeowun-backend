@@ -3,6 +3,7 @@ package modi.backend.ingestion.interfaces.delivery;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.IntSupplier;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,6 +17,8 @@ import modi.backend.ingestion.domain.orchestration.IngestionPolicy;
 import modi.backend.ingestion.domain.orchestration.IngestionProperties;
 import modi.backend.ingestion.domain.step.IngestionQueues;
 import modi.backend.ingestion.domain.step.StepType;
+import modi.backend.ingestion.domain.throttle.PermitGate;
+import modi.backend.ingestion.domain.throttle.PermitGates;
 import modi.backend.ingestion.messaging.MessagingProperties;
 import modi.backend.ingestion.messaging.StreamName;
 
@@ -24,7 +27,8 @@ import modi.backend.ingestion.messaging.StreamName;
  *
  * <ul>
  *   <li>오케스트레이터: 결과 소비 스레드(results개)와 재지시 스레드 하나</li>
- *   <li>워커: 순서에 있는 단계마다 설정한 워커 수만큼의 스레드(장르처럼 느린 단계만 따로 늘리거나 줄인다)</li>
+ *   <li>워커: 순서에 있는 단계마다 설정한 워커 수만큼의 스레드(장르처럼 느린 단계만 따로 늘리거나 줄인다). 허가 게이트가 걸린
+ *       큐(장르)의 워커는 허가를 먼저 받고 커맨드를 한 건 읽는다</li>
  *   <li>DLQ: 처리 불가 메시지를 보관하는 스레드 하나</li>
  * </ul>
  * 큐를 읽는 스레드는 모두 10초마다 다른 컨슈머가 남긴 미확인 메시지를 넘겨받는다.
@@ -46,6 +50,7 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 	private final IngestionPolicy policy;
 	private final IngestionProperties ingestion;
 	private final MessagingProperties messaging;
+	private final PermitGates gates;
 
 	private final List<Thread> threads = new ArrayList<>();
 	private volatile boolean running;
@@ -65,11 +70,25 @@ public class IngestionConsumerLoops implements SmartLifecycle {
 		}
 		for (StepType stepType : policy.flow().stepTypes()) {
 			StreamName stream = IngestionQueues.commandOf(stepType);
+			Optional<PermitGate> gate = gates.of(stream, IngestionQueues.WORKERS);
+			// 넘겨받은 커맨드는 이 시간 안에 허가를 받지 못하면 허가 없이 부른다. 더 기다리면 부르는 동안 reclaim-idle이 지나
+			// 다른 컨슈머가 또 넘겨받는다(기동 검사가 reclaim-idle > call-timeout을 보장한다)
+			Duration reclaimedWait = reclaimIdle.minus(policy.policyOf(stepType).callTimeout());
 			for (int i = 0; i < policy.policyOf(stepType).workers(); i++) {
 				String consumer = "%s-%s-%d".formatted(id, stepType.queueSuffix(), i);
-				spawn(stepType.queueSuffix() + "-worker-" + i,
-						() -> consume(() -> commandConsumer.pollOnce(stream, consumer, block),
-								() -> commandConsumer.reclaimOnce(stream, consumer, reclaimIdle)));
+				if (gate.isPresent()) {
+					PermitGate permits = gate.get();
+					spawn(stepType.queueSuffix() + "-worker-" + i,
+							() -> consume(() -> permits.acquire(consumer)
+											.map(lane -> commandConsumer.pollOnce(stream, consumer, block, lane))
+											.orElse(0),
+									() -> commandConsumer.reclaimOnce(stream, consumer, reclaimIdle,
+											() -> permits.acquireWithin(consumer, reclaimedWait, () -> running))));
+				} else {
+					spawn(stepType.queueSuffix() + "-worker-" + i,
+							() -> consume(() -> commandConsumer.pollOnce(stream, consumer, block),
+									() -> commandConsumer.reclaimOnce(stream, consumer, reclaimIdle)));
+				}
 			}
 		}
 		String keeper = id + "-dead-letters";

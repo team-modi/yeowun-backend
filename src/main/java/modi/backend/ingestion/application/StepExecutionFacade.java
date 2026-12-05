@@ -12,6 +12,7 @@ import modi.backend.ingestion.domain.execution.PerformedStep;
 import modi.backend.ingestion.domain.execution.StepExecutor;
 import modi.backend.ingestion.domain.execution.StepFailedException;
 import modi.backend.ingestion.domain.step.StepCommand;
+import modi.backend.ingestion.domain.throttle.Lane;
 import modi.backend.ingestion.support.OutsideTransaction;
 
 /**
@@ -51,6 +52,11 @@ public class StepExecutionFacade {
 	 * @param messageId 커맨드 메시지 ID(outbox event_id). 릴레이 재발행과 넘겨받기에서는 같고, 재지시에서는 새로 생긴다
 	 */
 	public Outcome execute(String messageId, StepCommand command) {
+		return execute(messageId, command, Lane.PRIMARY);
+	}
+
+	/** lane은 허가 게이트가 정한 차선이다(게이트가 없는 큐는 PRIMARY). */
+	public Outcome execute(String messageId, StepCommand command, Lane lane) {
 		OutsideTransaction.require();
 		if (executor.isExpired(command, LocalDateTime.now(clock))) {
 			return Outcome.EXPIRED;
@@ -60,7 +66,7 @@ public class StepExecutionFacade {
 		}
 		PerformedStep<?> performed;
 		try {
-			performed = executor.perform(messageId, command);
+			performed = executor.perform(messageId, command, lane);
 		} catch (StepFailedException failed) {
 			return reported(tx.execute(status -> executor.reportFailure(messageId, command, failed.failure())),
 					Outcome.FAILED);
