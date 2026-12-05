@@ -15,8 +15,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import modi.backend.domain.exhibition.genre.GenreClassificationRequest;
-import modi.backend.domain.exhibition.genre.GenreClassifier;
 import modi.backend.domain.exhibition.genre.GenreKeyword;
+import modi.backend.domain.exhibition.genre.GenreProvider;
 import modi.backend.domain.exhibition.genre.GenreResult;
 import modi.backend.domain.exhibition.hours.PlaceHoursData;
 import modi.backend.domain.exhibition.hours.PlaceHoursVendor;
@@ -28,8 +28,10 @@ import modi.backend.ingestion.domain.data.PlaceHoursResult;
 import modi.backend.ingestion.domain.external.CultureCatalogClient;
 import modi.backend.ingestion.domain.external.CultureDetailClient;
 import modi.backend.ingestion.domain.external.ExternalApiException;
+import modi.backend.ingestion.domain.external.IngestionGenreClassifier;
 import modi.backend.ingestion.domain.external.PlaceHoursClient;
 import modi.backend.ingestion.domain.step.StepType;
+import modi.backend.ingestion.domain.throttle.Lane;
 
 /**
  * 테스트가 지정하는 결정적 외부 API(포트 목에 연결한다). "이 전시의 이 단계는 처음 k번 호출에 이렇게 실패"를 적어 두면 그대로 따른다.
@@ -70,11 +72,17 @@ public class FakeExternalApis {
 	private volatile boolean hoursFound = true;
 
 	/** 포트 목이 이 대역을 따르게 한다. 목은 테스트마다 새로 초기화되므로 매번 부른다. */
-	public void wire(CultureCatalogClient catalog, CultureDetailClient detail, GenreClassifier genre,
+	public void wire(CultureCatalogClient catalog, CultureDetailClient detail, IngestionGenreClassifier genre,
 			PlaceHoursClient hours) {
 		when(catalog.fetchAll()).thenAnswer(invocation -> catalog());
 		when(detail.fetch(anyString())).thenAnswer(invocation -> detail(invocation.getArgument(0)));
 		when(genre.classify(any())).thenAnswer(invocation -> genre(invocation.getArgument(0)));
+		// 목은 기본 메서드도 가로채므로 차선을 받는 호출도 묶는다. OVERFLOW면 대체 공급자(OpenAI)가 답한 것으로 남긴다
+		when(genre.classify(any(), any())).thenAnswer(invocation -> {
+			GenreResult answer = genre(invocation.getArgument(0));
+			return invocation.getArgument(1) == Lane.OVERFLOW
+					? GenreResult.ai(answer.genreKeyword(), GenreProvider.OPENAI, null) : answer;
+		});
 		when(hours.fetch(any(), any())).thenAnswer(invocation -> hours(invocation.getArgument(0)));
 		when(hours.vendor()).thenAnswer(invocation -> hoursVendor);
 	}

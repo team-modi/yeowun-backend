@@ -13,7 +13,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import modi.backend.application.audit.ExternalApiCallLogRecorder;
-import modi.backend.domain.exhibition.genre.GenreClassifier;
+import modi.backend.ingestion.domain.external.IngestionGenreClassifier;
 import modi.backend.ingestion.infra.ai.GeminiClient;
 import modi.backend.ingestion.infra.ai.OpenAiClient;
 import modi.backend.ingestion.infra.external.GuardedGenreClassifier;
@@ -24,6 +24,7 @@ import modi.backend.ingestion.properties.GenreOpenAiProperties;
 /**
  * 새 수집 경로의 장르 분류기 하나({@code ingestionGenreClassifier}). 분류기 선택은 기존 키({@code app.exhibition.genre.classifier})를
  * 그대로 따른다: gemini면 Gemini와 OpenAI를 묶은 {@link GuardedGenreClassifier}, 그 밖은 mock(제목 해시, 호출 0).
+ * 타입은 허가 게이트의 차선을 받는 수집 포트({@link IngestionGenreClassifier})다.
  *
  * <ul>
  *   <li>Gemini, OpenAI 클라이언트는 이 경로 전용 연결로 만든다. 응답 시간 초과가 {@code app.ingestion.genre.timeout}(기본 10초)이고,
@@ -46,12 +47,13 @@ public class IngestionGenreConfig {
 	}
 
 	@Bean
-	public GenreClassifier ingestionGenreClassifier(@Value("${app.exhibition.genre.classifier:mock}") String classifier,
+	public IngestionGenreClassifier ingestionGenreClassifier(@Value("${app.exhibition.genre.classifier:mock}") String classifier,
 			IngestionGenreProperties properties, GeminiProperties gemini, GenreOpenAiProperties openAi,
 			ObservationRegistry observationRegistry, ExternalApiCallLogRecorder callLogRecorder, Clock clock,
 			RetryRegistry retries, CircuitBreakerRegistry breakers) {
 		if (!"gemini".equalsIgnoreCase(classifier)) {
-			return new MockGenreClassifier();
+			// mock에는 대체 공급자가 없어 차선을 무시한다(기본 메서드).
+			return new MockGenreClassifier()::classify;
 		}
 		long timeoutSeconds = Math.max(1, properties.timeout().toSeconds());
 		GeminiProperties ingestionGemini = new GeminiProperties(gemini.baseUrl(), gemini.apiKey(), gemini.model(),

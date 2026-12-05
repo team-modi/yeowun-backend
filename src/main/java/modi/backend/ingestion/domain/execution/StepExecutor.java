@@ -15,6 +15,7 @@ import modi.backend.ingestion.domain.step.StepCommand;
 import modi.backend.ingestion.domain.step.StepFailure;
 import modi.backend.ingestion.domain.step.StepMessageMapper;
 import modi.backend.ingestion.domain.step.StepResult;
+import modi.backend.ingestion.domain.throttle.Lane;
 import modi.backend.ingestion.messaging.OutboxAppender;
 
 /**
@@ -54,9 +55,15 @@ public class StepExecutor {
 	}
 
 	public PerformedStep<?> perform(String messageId, StepCommand command) {
+		return perform(messageId, command, Lane.PRIMARY);
+	}
+
+	/** lane은 허가 게이트가 정한 차선이다. 워커가 외부 API를 고를 때 쓴다. */
+	public PerformedStep<?> perform(String messageId, StepCommand command, Lane lane) {
 		StepWorker<?> worker = workerOf(command);
 		try {
-			return performWith(worker, command, new ExternalApiCalls(externalApiCalls, clock, messageId, command));
+			return performWith(worker, command,
+					new ExternalApiCalls(externalApiCalls, clock, messageId, command, lane));
 		} catch (ExternalApiException failure) {
 			throw new StepFailedException(failure.held() ? StepFailure.held(failure.getMessage())
 					: failure.retryable() ? StepFailure.retryable(failure.getMessage())
