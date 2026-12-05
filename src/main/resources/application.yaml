@@ -196,13 +196,13 @@ app:
       # 서버 한 대만 남아도 ceil(max-in-flight ÷ workers) × call-timeout < timeout 이어야 한다(기동 때 검사).
       # max-attempts는 처음 1번과 재시도 3번이다. call-timeout은 @Retry와 fallback을 포함한 워커 호출 한 번의 진짜 상한이다:
       #   시도마다 연결 시간 초과 + 응답 시간 초과, 그 사이 재시도 대기(1초, 2초, 무작위 ±50%라 최대 1.5초 + 3초)를 다 쓴 경우.
-      #   max-in-flight(장르 6건은 호출 속도 제한)는 그대로 두고 응답 기한(timeout)을 맞춘다.
+      #   장르 max-in-flight는 허가 게이트의 기동 검사에 맞춰 3건으로 두고 응답 기한(timeout)을 맞춘다.
       #   상세: 3번 × (연결 3초 + 응답 15초) + 4.5초 = 58.5초 → 60초, ceil(10 ÷ 2) × 60초 = 300초 < 305초
       #   장르: Gemini 3번 × 10초 + 4.5초 + OpenAI 10초 = 44.5초 → 45초(두 SDK의 시간 초과는 연결을 포함한 호출 전체),
-      #         ceil(6 ÷ 2) × 45초 = 135초 < 140초
+      #         ceil(3 ÷ 2) × 45초 = 90초 < 140초. 허가 게이트를 켜면 허가 대기 3 × 7.5초를 더해 112.5초 < 140초(throttle 참고)
       #   영업시간: 재시도 없음, 구글 연결 3초 + 응답 10초 = 13초 → 15초, ceil(10 ÷ 2) × 15초 = 75초 < 90초
       detail-collection: {workers: 2, timeout: 305s, call-timeout: 60s, max-attempts: 4, max-in-flight: 10}
-      genre-classification: {workers: 2, timeout: 140s, call-timeout: 45s, max-attempts: 4, max-in-flight: 6}
+      genre-classification: {workers: 2, timeout: 140s, call-timeout: 45s, max-attempts: 4, max-in-flight: 3}
       hours-collection: {workers: 2, timeout: 90s, call-timeout: 15s, max-attempts: 4, max-in-flight: 10}
       normalization: {workers: 1, timeout: 30s, call-timeout: 1s, max-attempts: 4, max-in-flight: 20}
     # hold: 회로가 열려 보류한 단계를 다시 지시하기까지. 회로의 열림 시간(serverFailure의 wait-duration-in-open-state)과 같게 둔다.
@@ -216,12 +216,15 @@ app:
     # 장르 AI 호출 속도 제한(무료 Gemini 10 RPM). 장르 워커는 커맨드를 읽기 전에 허가 스트림(collect.permit.genre)에서
     #   허가 한 장을 XREADGROUP BLOCK NOACK로 받는다. 서버마다 발급기가 허가 간격(1분 8장이면 7.5초)의 칸마다 칸 시작 시각을 ID로
     #   올리고, 같은 칸은 먼저 올린 한 대만 성공해 서버가 몇 대든 칸마다 한 장이다.
-    #   mode: stream(게이트 켬), none(게이트 없음).
+    #   mode: stream(게이트 켬), none(게이트 없음, 비상 정지). 운영에서 끄려면 서버 .env에 INGESTION_THROTTLE_MODE=none을 넣고
+    #     앱만 다시 띄운다(compose.yaml 주석 참고).
     #   게이트를 켜면 max-in-flight × 허가 간격 + ceil(max-in-flight ÷ workers) × call-timeout < timeout 이어야 한다(기동 검사).
+    #     장르 3건: 22.5초 + 90초 = 112.5초 < 140초. 6건이면 180초라 기동이 막힌다.
+    #   넘겨받은 장르 커맨드는 허가를 reclaim-idle − call-timeout(70초 − 45초 = 25초)까지만 기다리고 넘으면 허가 없이 부른다.
     #   ⚠️ gates는 목록이다. 환경 변수나 명령줄로 gates[0]의 키 하나만 주면 목록 전체가 그 원소 하나로 바뀌어 stream, group이 비고
     #     기동이 실패한다. 운영에서 바꾸는 값은 아래 자리표시자(INGESTION_*)로만 바꾼다.
     throttle:
-      mode: none
+      mode: ${INGESTION_THROTTLE_MODE:stream}
       gates:
         - stream: collect.cmd.genre
           group: workers
